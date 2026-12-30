@@ -1,0 +1,24 @@
+{
+  "protocol_version": 2,
+  "runner": "r-ng",
+  "runtime": "r-ng",
+  "name": "jaspClassicalTestsNg",
+  "package": "jaspClassicalTestsNg",
+  "version": "0.1.0",
+  "minJaspVersion": "0.96.0",
+  "analyses": [
+    "oneSampleTests",
+    "independentSamplesTests",
+    "pairedSamplesTests",
+    "singleProportion",
+    "twoProportions",
+    "multipleProportions",
+    "oneSamplePoissonRate",
+    "twoSamplePoissonRate",
+    "singleVariance",
+    "multipleVariances",
+    "oneCorrelation",
+    "twoCorrelations",
+    "multipleCorrelations"
+  ]
+}

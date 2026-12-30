@@ -1,0 +1,36 @@
+Package: jaspClassicalTestsNg
+Type: Package
+Title: NEO JASP Classical Tests Module (R NG SDK)
+Version: 0.1.0
+Authors@R: person("JASP", "Team", email = "info@jasp-stats.org", role = c("aut", "cre"))
+Description: Complete R Next-Generation port of jaspClassicalTests covering all 13
+    classical hypothesis tests across Means, Proportions, Poisson Rates, Variances,
+    and Correlations with automatic content-addressed step caching, stats and boot
+    statistical parity, hybrid raw/summarized input support, and interactive
+    Vega-Lite v6 jaspGraphsNg plots.
+License: GPL (>= 2)
+Encoding: UTF-8
+Imports:
+    boot,
+    grDevices,
+    jaspGraphsNg,
+    jaspNg,
+    jaspStatsNg,
+    stats
+Suggests:
+    jsonlite,
+    testthat
+Config/testthat/edition: 3
+Collate:
+    'common.R'
+    'plots.R'
+    'means.R'
+    'proportions.R'
+    'poisson_rates.R'
+    'variances.R'
+    'correlations.R'
+    'zzz.R'
+Remotes:
+    RensDofferhoff/jaspNg,
+    RensDofferhoff/jaspGraphsNg,
+    RensDofferhoff/jaspStatsNg
