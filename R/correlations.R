@@ -1,5 +1,5 @@
 # Classical Correlation Tests: `oneCorrelation`, `twoCorrelations`, `multipleCorrelations`.
-# Pure `stats` + `boot` (`parallel = "no"`, `ncpus = 1L`) + `jaspStatsNg` + `jaspGraphsNg`.
+# Pure `stats` + `boot` (`parallel = "no"`, `ncpus = 1L`) + `jaspNg` + `jaspStatsNg` + `jaspGraphsNg`.
 
 # =============================================================================
 # Shared correlation math helpers
@@ -7,9 +7,7 @@
 
 .cor_effect_size_se <- function(r, n, method) {
   if (!is.finite(r) || abs(r) >= 1.0) return(NA_real_)
-  if (identical(method, "pearson")) {
-    return(if (n > 3L) sqrt(1.0 / (n - 3.0)) else NA_real_)
-  }
+  if (identical(method, "pearson")) return(if (n > 3L) sqrt(1.0 / (n - 3.0)) else NA_real_)
   if (identical(method, "spearman")) {
     return(if (n > 2L) sqrt((1.0 / (n - 2.0)) + (abs(atanh(r)) / ((6.0 * n) + sqrt(4.0 * n)))) else NA_real_)
   }
@@ -34,42 +32,37 @@
 # =============================================================================
 
 OneCorrelationOptions <- jaspNg::jasp_options(
-  first_variable                       = jaspNg::opt_var(default = ""),
-  second_variable                      = jaspNg::opt_var(default = ""),
-  pearson                              = jaspNg::opt_bool(default = TRUE),
-  spearman                             = jaspNg::opt_bool(default = FALSE),
-  kendall                              = jaspNg::opt_bool(default = FALSE),
-  test_value                           = jaspNg::opt_number(default = 0.0, min = -1.0, max = 1.0),
-  alternative                          = jaspNg::opt_enum(c("two.sided", "twoSided", "greater", "less"), default = "two.sided"),
-  ci                                   = jaspNg::opt_bool(default = FALSE),
-  ci_level                             = jaspNg::opt_ci(default = 0.95),
-  ci_bootstrap                         = jaspNg::opt_bool(default = FALSE),
-  ci_bootstrap_samples                 = jaspNg::opt_int(default = 1000L, min = 100L),
-  set_seed                             = jaspNg::opt_bool(default = FALSE),
-  seed                                 = jaspNg::opt_int(default = 1L),
-  effect_size                          = jaspNg::opt_bool(default = FALSE),
-  vovk_sellke                          = jaspNg::opt_bool(default = FALSE),
-  scatter_plot                         = jaspNg::opt_bool(default = TRUE),
-  scatter_plot_density                 = jaspNg::opt_bool(default = TRUE),
-  scatter_plot_regression_line         = jaspNg::opt_bool(default = TRUE),
-  scatter_plot_regression_line_ci      = jaspNg::opt_bool(default = FALSE),
+  first_variable                        = jaspNg::opt_var(default = ""),
+  second_variable                       = jaspNg::opt_var(default = ""),
+  pearson                               = jaspNg::opt_bool(default = TRUE),
+  spearman                              = jaspNg::opt_bool(default = FALSE),
+  kendall                               = jaspNg::opt_bool(default = FALSE),
+  test_value                            = jaspNg::opt_number(default = 0.0, min = -1.0, max = 1.0),
+  alternative                           = jaspNg::opt_enum(c("two.sided", "twoSided", "greater", "less"), default = "two.sided"),
+  ci                                    = jaspNg::opt_bool(default = FALSE),
+  ci_level                              = jaspNg::opt_ci(default = 0.95),
+  ci_bootstrap                          = jaspNg::opt_bool(default = FALSE),
+  ci_bootstrap_samples                  = jaspNg::opt_int(default = 1000L, min = 100L),
+  set_seed                              = jaspNg::opt_bool(default = FALSE),
+  seed                                  = jaspNg::opt_int(default = 1L),
+  effect_size                           = jaspNg::opt_bool(default = FALSE),
+  vovk_sellke                           = jaspNg::opt_bool(default = FALSE),
+  scatter_plot                          = jaspNg::opt_bool(default = TRUE),
+  scatter_plot_density                  = jaspNg::opt_bool(default = TRUE),
+  scatter_plot_regression_line          = jaspNg::opt_bool(default = TRUE),
+  scatter_plot_regression_line_ci       = jaspNg::opt_bool(default = FALSE),
   scatter_plot_regression_line_ci_level = jaspNg::opt_ci(default = 0.95)
 )
 
 .oc_extract_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(view, v1, v2) {
   df <- view$to_data_frame(include_row_id = TRUE)
   rids <- df[["__row_id"]]
-  x <- as.numeric(df[[v1]])
-  y <- as.numeric(df[[v2]])
-  if (any(is.infinite(x)) || any(is.infinite(y))) {
-    jaspNg::jasp_validation_error("Selected variables must not contain infinite values.")
-  }
+  x <- jaspNg::jasp_coerce_numeric(df[[v1]], label = "First variable", allow_na = TRUE, allow_inf = FALSE)
+  y <- jaspNg::jasp_coerce_numeric(df[[v2]], label = "Second variable", allow_na = TRUE, allow_inf = FALSE)
   ok <- !is.na(x) & !is.na(y)
   xv <- x[ok]; yv <- y[ok]; rv <- as.integer(rids[ok])
-  if (length(xv) < 3L) {
-    jaspNg::jasp_validation_error("At least 3 complete observations are required.")
-  }
-  if (stats::sd(xv) == 0.0 || stats::sd(yv) == 0.0) {
+  if (length(xv) < 3L) jaspNg::jasp_validation_error("At least 3 complete observations are required.")
+  if (jaspStatsNg::js_safe_std(xv) == 0.0 || jaspStatsNg::js_safe_std(yv) == 0.0) {
     jaspNg::jasp_validation_error("Selected variables must have non-zero variance.")
   }
   list(x = xv, y = yv, row_ids = rv, n = as.integer(length(xv)))
@@ -85,19 +78,14 @@ OneCorrelationOptions <- jaspNg::jasp_options(
     )
     if (!is.null(ct$error)) return(list(error = ct$error, n = as.integer(n)))
     r <- unname(as.numeric(ct$estimate))
-    if (test_value == 0.0) {
-      p <- as.numeric(ct$p.value)
+    p <- if (test_value == 0.0) {
+      as.numeric(ct$p.value)
     } else if (!is.finite(r)) {
-      p <- NA_real_
+      NA_real_
     } else if (abs(r) >= 1.0 || abs(test_value) >= 1.0) {
-      p <- if (r == test_value) 1.0 else 0.0
+      if (r == test_value) 1.0 else 0.0
     } else {
-      z <- (atanh(r) - atanh(test_value)) * sqrt(n - 3.0)
-      p <- switch(alt_r,
-        two.sided = 2.0 * stats::pnorm(-abs(z)),
-        greater   = stats::pnorm(z, lower.tail = FALSE),
-        less      = stats::pnorm(z)
-      )
+      .tail_p((atanh(r) - atanh(test_value)) * sqrt(n - 3.0), alt_r)
     }
     list(
       n            = as.integer(n),
@@ -105,7 +93,7 @@ OneCorrelationOptions <- jaspNg::jasp_options(
       p            = as.numeric(p),
       effectSize   = if (is.finite(r) && abs(r) < 1.0) atanh(r) else NA_real_,
       seEffectSize = .cor_effect_size_se(r, n, method),
-      vsmpr        = .vovk_sellke_mpr(p),
+      vsmpr        = jaspStatsNg::js_vovk_sellke_mpr(p),
       error        = NULL
     )
   }
@@ -140,10 +128,7 @@ oneCorrelation <- jaspNg::jasp_analysis(
 
   v1 <- .norm_var_opt(opts$first_variable)
   v2 <- .norm_var_opt(opts$second_variable)
-  methods <- character(0)
-  if (isTRUE(opts$pearson))  methods <- c(methods, "pearson")
-  if (isTRUE(opts$spearman)) methods <- c(methods, "spearman")
-  if (isTRUE(opts$kendall))  methods <- c(methods, "kendall")
+  methods <- c(if (isTRUE(opts$pearson)) "pearson", if (isTRUE(opts$spearman)) "spearman", if (isTRUE(opts$kendall)) "kendall")
 
   plot_ready  <- nzchar(v1) && nzchar(v2) && .has_cols(data, c(v1, v2))
   table_ready <- plot_ready && length(methods) > 0L
@@ -184,9 +169,7 @@ oneCorrelation <- jaspNg::jasp_analysis(
       fns <- c(fns, "Confidence intervals are only available for Pearson's r.")
     }
   }
-  if (isTRUE(opts$vovk_sellke)) {
-    fns <- c(fns, "* Vovk-Sellke maximum p-ratio: Based on a two-sided p-value, the maximum possible odds in favor of H\u2081 over H\u2080 equals 1/(-e p log(p)) for p \u2264 .37 (Sellke, Bayarri, & Berger, 2001).")
-  }
+  if (isTRUE(opts$vovk_sellke)) fns <- c(fns, .VS_MPR_FOOTNOTE)
 
   if (!plot_ready) {
     report$table("outputTable", "One Correlation Test", columns = cols, rows = list(), footnotes = fns)
@@ -200,12 +183,8 @@ oneCorrelation <- jaspNg::jasp_analysis(
   if (table_ready) {
     boot_mat <- if (isTRUE(opts$ci) && isTRUE(opts$ci_bootstrap)) {
       .oc_bootstrap_draws_step(
-        x        = ext$x,
-        y        = ext$y,
-        methods  = methods,
-        samples  = opts$ci_bootstrap_samples,
-        set_seed = opts$set_seed,
-        seed     = if (isTRUE(opts$set_seed)) opts$seed else NULL
+        x = ext$x, y = ext$y, methods = methods, samples = opts$ci_bootstrap_samples,
+        set_seed = opts$set_seed, seed = if (isTRUE(opts$set_seed)) opts$seed else NULL
       )
     } else NULL
 
@@ -230,13 +209,9 @@ oneCorrelation <- jaspNg::jasp_analysis(
         } else {
           c(NA_real_, NA_real_)
         }
-        r_obj$lowerCi <- ci_rng[1L]
-        r_obj$upperCi <- ci_rng[2L]
+        r_obj$lowerCi <- ci_rng[1L]; r_obj$upperCi <- ci_rng[2L]
       }
-      if (isTRUE(opts$effect_size)) {
-        r_obj$effectSize   <- mr$effectSize
-        r_obj$seEffectSize <- mr$seEffectSize
-      }
+      if (isTRUE(opts$effect_size)) { r_obj$effectSize <- mr$effectSize; r_obj$seEffectSize <- mr$seEffectSize }
       if (isTRUE(opts$vovk_sellke)) r_obj$vsmpr <- mr$vsmpr
       rows[[length(rows) + 1L]] <- r_obj
     }
@@ -246,19 +221,13 @@ oneCorrelation <- jaspNg::jasp_analysis(
 
   if (isTRUE(opts$scatter_plot)) {
     spec <- jaspGraphsNg::jg_scatter(
-      x               = ext$x,
-      y               = ext$y,
-      row_ids         = ext$row_ids,
-      x_label         = .disp(data, v1),
-      y_label         = .disp(data, v2),
-      regression      = isTRUE(opts$scatter_plot_regression_line),
-      regression_type = "linear",
-      regression_ci   = isTRUE(opts$scatter_plot_regression_line_ci),
-      ci_level        = opts$scatter_plot_regression_line_ci_level,
-      marginal        = isTRUE(opts$scatter_plot_density),
-      selectable      = TRUE,
-      width           = 480L,
-      height          = 360L
+      x = ext$x, y = ext$y, row_ids = ext$row_ids,
+      x_label = .disp(data, v1), y_label = .disp(data, v2),
+      regression = isTRUE(opts$scatter_plot_regression_line), regression_type = "linear",
+      regression_ci = isTRUE(opts$scatter_plot_regression_line_ci),
+      ci_level = opts$scatter_plot_regression_line_ci_level,
+      marginal = isTRUE(opts$scatter_plot_density), selectable = TRUE,
+      width = 480L, height = 360L
     )
     report$plot("scatterPlot", "Scatter Plot", spec, width = 480L, height = 360L)
   }
@@ -293,38 +262,21 @@ TwoCorrelationsOptions <- jaspNg::jasp_options(
   scatter_plot_regression_line_ci_level = jaspNg::opt_ci(default = 0.95)
 )
 
-.tc_pvalue <- function(z, alt_r) {
-  switch(alt_r,
-    two.sided = 2.0 * stats::pnorm(-abs(z)),
-    greater   = stats::pnorm(z, lower.tail = FALSE),
-    less      = stats::pnorm(z)
-  )
-}
-
-.tc_zou_indep <- function(r1, n1, r2, n2, conf_level) {
-  za <- stats::qnorm((1.0 - conf_level) / 2.0, lower.tail = FALSE)
-  l1 <- tanh(atanh(r1) - za / sqrt(n1 - 3.0)); u1 <- tanh(atanh(r1) + za / sqrt(n1 - 3.0))
-  l2 <- tanh(atanh(r2) - za / sqrt(n2 - 3.0)); u2 <- tanh(atanh(r2) + za / sqrt(n2 - 3.0))
-  c(r1 - r2 - sqrt((r1 - l1)^2 + (u2 - r2)^2),
-    r1 - r2 + sqrt((u1 - r1)^2 + (r2 - l2)^2))
+.tc_zou_diff_ci <- function(r1, n1, r2, n2, conf_level, cc = 0.0) {
+  ci1 <- jaspStatsNg::js_correlation_ci(r1, n1, method = "pearson", ci_level = conf_level)
+  ci2 <- jaspStatsNg::js_correlation_ci(r2, n2, method = "pearson", ci_level = conf_level)
+  l1 <- ci1[["lower"]]; u1 <- ci1[["upper"]]
+  l2 <- ci2[["lower"]]; u2 <- ci2[["upper"]]
+  rad_lo <- (r1 - l1)^2 + (u2 - r2)^2 - 2.0 * cc * (r1 - l1) * (u2 - r2)
+  rad_hi <- (u1 - r1)^2 + (r2 - l2)^2 - 2.0 * cc * (u1 - r1) * (r2 - l2)
+  c(r1 - r2 - sqrt(max(rad_lo, 0.0)), r1 - r2 + sqrt(max(rad_hi, 0.0)))
 }
 
 .tc_steiger_overlap <- function(r_jk, r_jh, r_kh, n, alt_r) {
   r_p <- (r_jk + r_jh) / 2.0
   cov_val <- (r_kh * (1.0 - 2.0 * r_p^2) - 0.5 * r_p^2 * (1.0 - 2.0 * r_p^2 - r_kh^2)) / (1.0 - r_p^2)^2
   z <- sqrt(n - 3.0) * (atanh(r_jk) - atanh(r_jh)) / sqrt(2.0 - 2.0 * cov_val)
-  list(z = as.numeric(z), p = as.numeric(.tc_pvalue(z, alt_r)))
-}
-
-.tc_zou_overlap <- function(r_jk, r_jh, r_kh, n, conf_level) {
-  x <- stats::qnorm((1.0 - conf_level) / 2.0, lower.tail = FALSE) / sqrt(n - 3.0)
-  cc <- ((r_kh - 0.5 * r_jk * r_jh) * (1.0 - r_jk^2 - r_jh^2 - r_kh^2) + r_kh^3) / ((1.0 - r_jk^2) * (1.0 - r_jh^2))
-  l1 <- tanh(atanh(r_jk) - x); u1 <- tanh(atanh(r_jk) + x)
-  l2 <- tanh(atanh(r_jh) - x); u2 <- tanh(atanh(r_jh) + x)
-  rad_lo <- (r_jk - l1)^2 + (u2 - r_jh)^2 - 2.0 * cc * (r_jk - l1) * (u2 - r_jh)
-  rad_hi <- (u1 - r_jk)^2 + (r_jh - l2)^2 - 2.0 * cc * (u1 - r_jk) * (r_jh - l2)
-  c(r_jk - r_jh - sqrt(max(rad_lo, 0.0)),
-    r_jk - r_jh + sqrt(max(rad_hi, 0.0)))
+  list(z = as.numeric(z), p = as.numeric(.tail_p(z, alt_r)))
 }
 
 .tc_steiger_nonoverlap <- function(r_jk, r_hm, r_jh, r_jm, r_kh, r_km, n, alt_r) {
@@ -335,33 +287,17 @@ TwoCorrelationsOptions <- jaspNg::jasp_options(
          (r_jm - r_p * r_km) * (r_kh - r_km * r_p)
   cov_val <- num / (2.0 * (1.0 - r_p^2)^2)
   z <- sqrt(n - 3.0) * (atanh(r_jk) - atanh(r_hm)) / sqrt(2.0 - 2.0 * cov_val)
-  list(z = as.numeric(z), p = as.numeric(.tc_pvalue(z, alt_r)))
-}
-
-.tc_zou_nonoverlap <- function(r_jk, r_hm, r_jh, r_jm, r_kh, r_km, n, conf_level) {
-  cc <- (0.5 * r_jk * r_hm * (r_jh^2 + r_jm^2 + r_kh^2 + r_km^2) + r_jh * r_km + r_jm * r_kh -
-         (r_jk * r_jh * r_jm + r_jk * r_kh * r_km + r_jh * r_kh * r_hm + r_jm * r_km * r_hm)) /
-        ((1.0 - r_jk^2) * (1.0 - r_hm^2))
-  x <- stats::qnorm((1.0 - conf_level) / 2.0, lower.tail = FALSE) / sqrt(n - 3.0)
-  l1 <- tanh(atanh(r_jk) - x); u1 <- tanh(atanh(r_jk) + x)
-  l2 <- tanh(atanh(r_hm) - x); u2 <- tanh(atanh(r_hm) + x)
-  rad_lo <- (r_jk - l1)^2 + (u2 - r_hm)^2 - 2.0 * cc * (r_jk - l1) * (u2 - r_hm)
-  rad_hi <- (u1 - r_jk)^2 + (r_hm - l2)^2 - 2.0 * cc * (u1 - r_jk) * (r_hm - l2)
-  c(r_jk - r_hm - sqrt(max(rad_lo, 0.0)),
-    r_jk - r_hm + sqrt(max(rad_hi, 0.0)))
+  list(z = as.numeric(z), p = as.numeric(.tail_p(z, alt_r)))
 }
 
 .tc_independent_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(view, v1, v2, grp_col, alternative, ci_level) {
     df <- view$to_data_frame(include_row_id = TRUE)
     rids <- df[["__row_id"]]
-    x <- as.numeric(df[[v1]])
-    y <- as.numeric(df[[v2]])
+    x <- jaspNg::jasp_coerce_numeric(df[[v1]], label = "Variable 1", allow_na = TRUE, allow_inf = FALSE)
+    y <- jaspNg::jasp_coerce_numeric(df[[v2]], label = "Variable 2", allow_na = TRUE, allow_inf = FALSE)
     g_raw <- df[[grp_col]]
 
-    if (any(is.infinite(x)) || any(is.infinite(y))) {
-      jaspNg::jasp_validation_error("Selected variables must not contain infinite values.")
-    }
     lvls <- jaspNg::jasp_factor_levels(g_raw, observed_only = TRUE)
     if (length(lvls) != 2L) {
       jaspNg::jasp_validation_error("Grouping variable must have exactly 2 levels.", option = "groupingVariable")
@@ -375,20 +311,18 @@ TwoCorrelationsOptions <- jaspNg::jasp_options(
     if (n1 < 4L || n2 < 4L) {
       jaspNg::jasp_validation_error("Each group needs at least 4 complete observations.")
     }
-    r1 <- stats::cor(x_ok[g1_m], y_ok[g1_m])
-    r2 <- stats::cor(x_ok[g2_m], y_ok[g2_m])
+    r1 <- jaspStatsNg::js_safe_cor(x_ok[g1_m], y_ok[g1_m], method = "pearson")
+    r2 <- jaspStatsNg::js_safe_cor(x_ok[g2_m], y_ok[g2_m], method = "pearson")
     alt_r <- .r_alt(alternative)
     z <- (atanh(r1) - atanh(r2)) / sqrt(1.0 / (n1 - 3.0) + 1.0 / (n2 - 3.0))
-    p <- .tc_pvalue(z, alt_r)
-    ci1 <- unname(jaspStatsNg::js_correlation_ci(r1, n1, method = "pearson", ci_level = ci_level, alternative = alt_r))
-    ci2 <- unname(jaspStatsNg::js_correlation_ci(r2, n2, method = "pearson", ci_level = ci_level, alternative = alt_r))
-    cid <- .tc_zou_indep(r1, n1, r2, n2, ci_level)
 
     list(
       levels = lvls, n1 = as.integer(n1), n2 = as.integer(n2),
       r1 = as.numeric(r1), r2 = as.numeric(r2), diff = as.numeric(r1 - r2),
-      z = as.numeric(z), p = as.numeric(p),
-      ci1 = ci1, ci2 = ci2, ci_diff = as.numeric(cid),
+      z = as.numeric(z), p = as.numeric(.tail_p(z, alt_r)),
+      ci1 = unname(jaspStatsNg::js_correlation_ci(r1, n1, method = "pearson", ci_level = ci_level, alternative = alt_r)),
+      ci2 = unname(jaspStatsNg::js_correlation_ci(r2, n2, method = "pearson", ci_level = ci_level, alternative = alt_r)),
+      ci_diff = as.numeric(.tc_zou_diff_ci(r1, n1, r2, n2, ci_level, cc = 0.0)),
       x = x_ok, y = y_ok, g = g_ok, row_ids = r_ok
     )
   }
@@ -397,38 +331,40 @@ TwoCorrelationsOptions <- jaspNg::jasp_options(
   function(view, vars, dependent_type, alternative, ci_level) {
     df <- view$to_data_frame(include_row_id = TRUE)
     rids <- df[["__row_id"]]
-    mat <- do.call(cbind, lapply(vars, function(v) as.numeric(df[[v]])))
-    if (any(is.infinite(mat))) {
-      jaspNg::jasp_validation_error("Selected variables must not contain infinite values.")
-    }
+    mat <- do.call(cbind, lapply(vars, function(v) {
+      jaspNg::jasp_coerce_numeric(df[[v]], label = "Variable", allow_na = TRUE, allow_inf = FALSE)
+    }))
     ok <- stats::complete.cases(mat)
     mat <- mat[ok, , drop = FALSE]
     r_ok <- as.integer(rids[ok])
     n <- nrow(mat)
-    if (n < 4L) {
-      jaspNg::jasp_validation_error("At least 4 complete observations are required.")
-    }
-    if (any(apply(mat, 2L, stats::sd) == 0.0)) {
+    if (n < 4L) jaspNg::jasp_validation_error("At least 4 complete observations are required.")
+    if (any(apply(mat, 2L, jaspStatsNg::js_safe_std) == 0.0)) {
       jaspNg::jasp_validation_error("Selected variables must have non-zero variance.")
     }
-    cm <- stats::cor(mat)
+    cm <- jaspStatsNg::js_safe_cor_matrix(mat)
     alt_r <- .r_alt(alternative)
 
     if (identical(dependent_type, "overlapping")) {
       r1 <- cm[1L, 2L]; r2 <- cm[1L, 3L]; r_kh <- cm[2L, 3L]
       tst <- .tc_steiger_overlap(r1, r2, r_kh, n, alt_r)
-      cid <- .tc_zou_overlap(r1, r2, r_kh, n, ci_level)
+      cc <- ((r_kh - 0.5 * r1 * r2) * (1.0 - r1^2 - r2^2 - r_kh^2) + r_kh^3) / ((1.0 - r1^2) * (1.0 - r2^2))
+      cid <- .tc_zou_diff_ci(r1, n, r2, n, ci_level, cc = cc)
     } else {
       r1 <- cm[1L, 2L]; r2 <- cm[3L, 4L]
-      tst <- .tc_steiger_nonoverlap(r1, r2, cm[1L, 3L], cm[1L, 4L], cm[2L, 3L], cm[2L, 4L], n, alt_r)
-      cid <- .tc_zou_nonoverlap(r1, r2, cm[1L, 3L], cm[1L, 4L], cm[2L, 3L], cm[2L, 4L], n, ci_level)
+      r_jh <- cm[1L, 3L]; r_jm <- cm[1L, 4L]; r_kh <- cm[2L, 3L]; r_km <- cm[2L, 4L]
+      tst <- .tc_steiger_nonoverlap(r1, r2, r_jh, r_jm, r_kh, r_km, n, alt_r)
+      cc <- (0.5 * r1 * r2 * (r_jh^2 + r_jm^2 + r_kh^2 + r_km^2) + r_jh * r_km + r_jm * r_kh -
+             (r1 * r_jh * r_jm + r1 * r_kh * r_km + r_jh * r_kh * r2 + r_jm * r_km * r2)) /
+            ((1.0 - r1^2) * (1.0 - r2^2))
+      cid <- .tc_zou_diff_ci(r1, n, r2, n, ci_level, cc = cc)
     }
-    ci1 <- unname(jaspStatsNg::js_correlation_ci(r1, n, method = "pearson", ci_level = ci_level, alternative = alt_r))
-    ci2 <- unname(jaspStatsNg::js_correlation_ci(r2, n, method = "pearson", ci_level = ci_level, alternative = alt_r))
     list(
       n = as.integer(n), r1 = as.numeric(r1), r2 = as.numeric(r2), diff = as.numeric(r1 - r2),
-      z = tst$z, p = tst$p, ci1 = ci1, ci2 = ci2, ci_diff = as.numeric(cid),
-      mat = mat, row_ids = r_ok
+      z = tst$z, p = tst$p,
+      ci1 = unname(jaspStatsNg::js_correlation_ci(r1, n, method = "pearson", ci_level = ci_level, alternative = alt_r)),
+      ci2 = unname(jaspStatsNg::js_correlation_ci(r2, n, method = "pearson", ci_level = ci_level, alternative = alt_r)),
+      ci_diff = as.numeric(cid), mat = mat, row_ids = r_ok
     )
   }
 
@@ -463,17 +399,13 @@ twoCorrelations <- jaspNg::jasp_analysis(
     gv <- .norm_var_opt(opts$grouping_variable)
     ready <- nzchar(v1) && nzchar(v2) && nzchar(gv) && .has_cols(data, c(v1, v2, gv))
   } else if (identical(opts$dependent_type, "overlapping")) {
-    vc <- .norm_var_opt(opts$common_variable)
-    v1 <- .norm_var_opt(opts$overlap_variable_1)
-    v2 <- .norm_var_opt(opts$overlap_variable_2)
-    vars_d <- c(vc, v1, v2)
+    vars_d <- vapply(list(opts$common_variable, opts$overlap_variable_1, opts$overlap_variable_2),
+                     .norm_var_opt, character(1L))
     ready <- all(nzchar(vars_d)) && .has_cols(data, vars_d)
   } else {
-    v1 <- .norm_var_opt(opts$nonoverlap_variable_1)
-    v2 <- .norm_var_opt(opts$nonoverlap_variable_2)
-    v3 <- .norm_var_opt(opts$nonoverlap_variable_3)
-    v4 <- .norm_var_opt(opts$nonoverlap_variable_4)
-    vars_d <- c(v1, v2, v3, v4)
+    vars_d <- vapply(list(opts$nonoverlap_variable_1, opts$nonoverlap_variable_2,
+                          opts$nonoverlap_variable_3, opts$nonoverlap_variable_4),
+                     .norm_var_opt, character(1L))
     ready <- all(nzchar(vars_d)) && .has_cols(data, vars_d)
   }
 
@@ -490,12 +422,8 @@ twoCorrelations <- jaspNg::jasp_analysis(
 
   if (is_indep) {
     res <- .tc_independent_step(
-      view        = data$select(unique(c(v1, v2, gv))),
-      v1          = v1,
-      v2          = v2,
-      grp_col     = gv,
-      alternative = opts$alternative,
-      ci_level    = opts$ci_level
+      view = data$select(unique(c(v1, v2, gv))), v1 = v1, v2 = v2, grp_col = gv,
+      alternative = opts$alternative, ci_level = opts$ci_level
     )
     l1 <- .disp(data, v1); l2 <- .disp(data, v2); gl <- .disp(data, gv)
     cor_lbl <- sprintf("Correlation (%s, %s)", l1, l2)
@@ -509,23 +437,13 @@ twoCorrelations <- jaspNg::jasp_analysis(
 
     if (isTRUE(opts$scatter_plot)) {
       spec <- jaspGraphsNg::jg_scatter(
-        x               = res$x,
-        y               = res$y,
-        row_ids         = res$row_ids,
-        groups          = res$g,
-        group_order     = res$levels,
-        x_label         = l1,
-        y_label         = l2,
-        group_label     = gl,
-        show_legend     = TRUE,
-        regression      = isTRUE(opts$scatter_plot_regression_line),
-        regression_type = "linear",
-        regression_ci   = isTRUE(opts$scatter_plot_regression_line_ci),
-        ci_level        = opts$scatter_plot_regression_line_ci_level,
-        marginal        = isTRUE(opts$scatter_plot_density),
-        selectable      = TRUE,
-        width           = 480L,
-        height          = 360L
+        x = res$x, y = res$y, row_ids = res$row_ids, groups = res$g, group_order = res$levels,
+        x_label = l1, y_label = l2, group_label = gl, show_legend = TRUE,
+        regression = isTRUE(opts$scatter_plot_regression_line), regression_type = "linear",
+        regression_ci = isTRUE(opts$scatter_plot_regression_line_ci),
+        ci_level = opts$scatter_plot_regression_line_ci_level,
+        marginal = isTRUE(opts$scatter_plot_density), selectable = TRUE,
+        width = 480L, height = 360L
       )
       report$plot("scatterPlots/scatterPlot1", sprintf("%s and %s", l1, l2), spec, width = 480L, height = 360L)
     }
@@ -534,11 +452,8 @@ twoCorrelations <- jaspNg::jasp_analysis(
 
   # Dependent correlations (overlapping or non-overlapping)
   res <- .tc_dependent_step(
-    view           = data$select(unique(vars_d)),
-    vars           = vars_d,
-    dependent_type = opts$dependent_type,
-    alternative    = opts$alternative,
-    ci_level       = opts$ci_level
+    view = data$select(unique(vars_d)), vars = vars_d, dependent_type = opts$dependent_type,
+    alternative = opts$alternative, ci_level = opts$ci_level
   )
   disp_d <- vapply(vars_d, function(v) .disp(data, v), character(1L), USE.NAMES = FALSE)
   if (identical(opts$dependent_type, "overlapping")) {
@@ -570,19 +485,12 @@ twoCorrelations <- jaspNg::jasp_analysis(
     for (pi in seq_along(plot_pairs)) {
       pp <- plot_pairs[[pi]]
       spec <- jaspGraphsNg::jg_scatter(
-        x               = pp$x,
-        y               = pp$y,
-        row_ids         = res$row_ids,
-        x_label         = pp$xl,
-        y_label         = pp$yl,
-        regression      = isTRUE(opts$scatter_plot_regression_line),
-        regression_type = "linear",
-        regression_ci   = isTRUE(opts$scatter_plot_regression_line_ci),
-        ci_level        = opts$scatter_plot_regression_line_ci_level,
-        marginal        = isTRUE(opts$scatter_plot_density),
-        selectable      = TRUE,
-        width           = 480L,
-        height          = 360L
+        x = pp$x, y = pp$y, row_ids = res$row_ids, x_label = pp$xl, y_label = pp$yl,
+        regression = isTRUE(opts$scatter_plot_regression_line), regression_type = "linear",
+        regression_ci = isTRUE(opts$scatter_plot_regression_line_ci),
+        ci_level = opts$scatter_plot_regression_line_ci_level,
+        marginal = isTRUE(opts$scatter_plot_density), selectable = TRUE,
+        width = 480L, height = 360L
       )
       report$plot(sprintf("scatterPlots/scatterPlot%d", pi), sprintf("%s and %s", pp$xl, pp$yl), spec, width = 480L, height = 360L)
     }
@@ -638,7 +546,7 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
   n <- length(xv)
   r_val <- NA_real_; cov_val <- NA_real_; fish_z <- NA_real_
   p_map <- list(two.sided = NA_real_, greater = NA_real_, less = NA_real_)
-  if (n >= 3L && stats::sd(xv) > 0.0 && stats::sd(yv) > 0.0) {
+  if (n >= 3L && jaspStatsNg::js_safe_std(xv) > 0.0 && jaspStatsNg::js_safe_std(yv) > 0.0) {
     if (is.null(Zv)) {
       ct_two <- tryCatch(suppressWarnings(stats::cor.test(xv, yv, alternative = "two.sided", method = method)), error = function(e) NULL)
       if (!is.null(ct_two)) {
@@ -649,58 +557,55 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
         if (!is.null(ct_gt)) p_map$greater <- as.numeric(ct_gt$p.value)
         if (!is.null(ct_lt)) p_map$less <- as.numeric(ct_lt$p.value)
       }
-      if (identical(method, "pearson")) {
-        cov_val <- jaspStatsNg::js_safe_cov_pair(xv, yv)
-        fish_z <- if (is.finite(r_val) && abs(r_val) < 1.0) atanh(r_val) else NA_real_
-      }
     } else {
       pc <- .pcor_test_pure(xv, yv, Zv, method = method)
-      r_val <- pc$estimate
-      p_map$two.sided <- pc$p_two
-      p_map$greater   <- pc$p_gt
-      p_map$less      <- pc$p_lt
-      if (identical(method, "pearson")) {
-        cov_val <- jaspStatsNg::js_safe_cov_pair(xv, yv)
-        fish_z <- if (is.finite(r_val) && abs(r_val) < 1.0) atanh(r_val) else NA_real_
-      }
+      r_val <- pc$estimate; p_map$two.sided <- pc$p_two; p_map$greater <- pc$p_gt; p_map$less <- pc$p_lt
+    }
+    if (identical(method, "pearson")) {
+      cov_val <- jaspStatsNg::js_safe_cov_pair(xv, yv)
+      fish_z <- if (is.finite(r_val) && abs(r_val) < 1.0) atanh(r_val) else NA_real_
     }
   }
   list(n = as.integer(n), r = r_val, p = p_map, cov = cov_val, effect_size = fish_z)
 }
 
-.boot_cor_stat_pearson <- function(d, idx) {
+# Top-level bootstrap statistic (no closure environment captured)
+.boot_cor_stat <- function(d, idx, cor_method) {
   jaspNg::jasp_check_cancelled()
-  suppressWarnings(stats::cor(d[idx, 1L], d[idx, 2L], method = "pearson"))
-}
-.boot_cor_stat_spearman <- function(d, idx) {
-  jaspNg::jasp_check_cancelled()
-  suppressWarnings(stats::cor(d[idx, 1L], d[idx, 2L], method = "spearman"))
-}
-.boot_cor_stat_kendall <- function(d, idx) {
-  jaspNg::jasp_check_cancelled()
-  suppressWarnings(stats::cor(d[idx, 1L], d[idx, 2L], method = "kendall"))
+  suppressWarnings(stats::cor(d[idx, 1L], d[idx, 2L], method = cor_method))
 }
 
 .mc_boot_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(xv, yv, method, boot_samples) {
   if (length(xv) < 4L) return(NULL)
-  stat_fn <- switch(method,
-    pearson  = .boot_cor_stat_pearson,
-    spearman = .boot_cor_stat_spearman,
-    kendall  = .boot_cor_stat_kendall
-  )
   dat_b <- cbind(xv, yv)
   jaspNg::jasp_with_seed(1L, {
-    .with_null_device(tryCatch(
-      boot::boot(data = dat_b, statistic = stat_fn, R = as.integer(boot_samples), parallel = "no", ncpus = 1L),
+    tryCatch(
+      jaspNg::jasp_with_sandbox_guards(
+        boot::boot(
+          data       = dat_b,
+          statistic  = .boot_cor_stat,
+          R          = as.integer(boot_samples),
+          parallel   = "no",
+          ncpus      = 1L,
+          cor_method = method
+        ),
+        single_core = TRUE,
+        null_device = TRUE
+      ),
       error = function(e) NULL
-    ))
+    )
   })
 }
 
 .mc_boot_ci <- function(b_res, ci_level) {
   if (is.null(b_res)) return(c(lower = NA_real_, upper = NA_real_))
   ci_b <- tryCatch(
-    .with_null_device(suppressWarnings(boot::boot.ci(b_res, conf = ci_level, type = c("bca", "perc")))),
+    jaspNg::jasp_with_sandbox_guards(
+      boot::boot.ci(b_res, conf = ci_level, type = c("bca", "perc")),
+      single_core       = TRUE,
+      null_device       = TRUE,
+      suppress_warnings = TRUE
+    ),
     error = function(e) NULL
   )
   if (!is.null(ci_b$bca) && length(ci_b$bca) >= 5L) {
@@ -722,11 +627,10 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
 .mc_energy_test_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(mat, B = 150L) {
   mat <- as.matrix(mat)
   mat <- mat[stats::complete.cases(mat), , drop = FALSE]
-  ok_fin <- apply(mat, 1L, function(r) all(is.finite(r)))
-  mat <- mat[ok_fin, , drop = FALSE]
+  mat <- mat[apply(mat, 1L, function(r) all(is.finite(r))), , drop = FALSE]
   n <- nrow(mat); d <- ncol(mat)
   if (n < 5L || d < 1L) return(list(statistic = NA_real_, p.value = NA_real_))
-  sds <- apply(mat, 2L, stats::sd)
+  sds <- apply(mat, 2L, jaspStatsNg::js_safe_std)
   if (any(!is.finite(sds)) || any(sds <= 0.0)) return(list(statistic = NA_real_, p.value = NA_real_))
   if (max(sds) > 1e3 || min(sds) < 1e-3) {
     mat <- sweep(sweep(mat, 2L, colMeans(mat), "-"), 2L, sds, "/")
@@ -738,10 +642,9 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
   z <- sweep(mat, 2L, colMeans(mat), "-") %*% inv_sqrt
   stat_fn <- function(Z) {
     dm <- as.matrix(stats::dist(Z))
-    t1 <- mean(dm)
     rz <- matrix(stats::rnorm(nrow(Z) * ncol(Z)), nrow = nrow(Z))
     t2 <- mean(as.matrix(stats::dist(rbind(Z, rz)))[seq_len(nrow(Z)), nrow(Z) + seq_len(nrow(Z))])
-    n * (2.0 * t2 - t1)
+    n * (2.0 * t2 - mean(dm))
   }
   jaspNg::jasp_with_seed(1L, {
     obs <- stat_fn(z)
@@ -751,6 +654,91 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
     }, numeric(1L))
     list(statistic = as.numeric(obs), p.value = as.numeric((1.0 + sum(reps >= obs)) / (B + 1.0)))
   })
+}
+
+.mc_append_method_cols <- function(cols, methods, opts, r_title, prefix = "",
+                                   overtitle_fn = function(m) NULL,
+                                   ci_lo_lbl = "Lower CI", ci_hi_lbl = "Upper CI") {
+  for (m in methods) {
+    ov <- overtitle_fn(m)
+    mp <- paste0(prefix, m)
+    cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_estimate"), r_title[[m]], "number", overtitle = ov)
+    if (isTRUE(opts$significance_report)) {
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_p.value"), "p", "pvalue", overtitle = ov)
+    }
+    if (isTRUE(opts$vovk_sellke)) {
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_vsmpr"), "VS-MPR", "number", overtitle = ov)
+    }
+    if (isTRUE(opts$ci)) {
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_lower.ci"), ci_lo_lbl, "number", overtitle = ov)
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_upper.ci"), ci_hi_lbl, "number", overtitle = ov)
+    }
+    if (isTRUE(opts$effect_size) && identical(m, "pearson")) {
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_effectSize"), "Fisher's z", "number", overtitle = ov)
+    }
+    if (isTRUE(opts$covariance) && identical(m, "pearson")) {
+      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(mp, "_cov"), "Covariance", "number", overtitle = ov)
+    }
+  }
+  cols
+}
+
+.mc_fill_method_cells <- function(row, rec_methods, ci_methods, methods, opts, prefix = "") {
+  for (m in methods) {
+    mp <- paste0(prefix, m)
+    mr <- if (!is.null(rec_methods)) rec_methods[[m]] else NULL
+    row[[paste0(mp, "_estimate")]] <- if (!is.null(mr)) mr$r else NA_real_
+    if (isTRUE(opts$significance_report)) row[[paste0(mp, "_p.value")]] <- if (!is.null(mr)) mr$p else NA_real_
+    if (isTRUE(opts$vovk_sellke)) row[[paste0(mp, "_vsmpr")]] <- if (!is.null(mr)) mr$vsmpr else NA_real_
+    if (isTRUE(opts$ci)) {
+      row[[paste0(mp, "_lower.ci")]] <- if (!is.null(ci_methods)) ci_methods[[m]][["lower"]] else NA_real_
+      row[[paste0(mp, "_upper.ci")]] <- if (!is.null(ci_methods)) ci_methods[[m]][["upper"]] else NA_real_
+    }
+    if (isTRUE(opts$effect_size) && identical(m, "pearson")) {
+      row[[paste0(mp, "_effectSize")]] <- if (!is.null(mr)) mr$effect_size else NA_real_
+    }
+    if (isTRUE(opts$covariance) && identical(m, "pearson")) {
+      row[[paste0(mp, "_cov")]] <- if (!is.null(mr)) mr$cov else NA_real_
+    }
+  }
+  row
+}
+
+.mc_normality_rows <- function(mat, run_shapiro, run_royston, run_mardia, run_energy, pair_lbl = NULL) {
+  mk <- function(test, stat, p) {
+    r <- list(test = test, statistic = stat, p = p)
+    if (!is.null(pair_lbl)) c(list(pair = pair_lbl), r) else r
+  }
+  rows <- list()
+  if (isTRUE(run_shapiro)) {
+    st <- jaspStatsNg::js_multivariate_shapiro(mat)
+    rows[[length(rows) + 1L]] <- mk("Shapiro-Wilk", st$statistic, st$p.value)
+  }
+  if (isTRUE(run_royston)) {
+    rt <- jaspStatsNg::js_royston_test(mat)
+    rows[[length(rows) + 1L]] <- mk("Royston", rt$statistic, rt$p.value)
+  }
+  if (isTRUE(run_mardia)) {
+    mt <- jaspStatsNg::js_mardia_test(mat, ddof = 0L)
+    rows[[length(rows) + 1L]] <- mk("Mardia Skewness", mt$skew_stat, mt$skew_p)
+    rows[[length(rows) + 1L]] <- mk("Mardia Kurtosis", mt$kurt_stat, mt$kurt_p)
+  }
+  if (isTRUE(run_energy)) {
+    et <- .mc_energy_test_step(mat)
+    rows[[length(rows) + 1L]] <- mk("Energy", et$statistic, et$p.value)
+  }
+  rows
+}
+
+.mc_cor_matrix <- function(core, p, method) {
+  cmat <- diag(1.0, p)
+  for (i in seq_len(p - 1L)) {
+    for (j in (i + 1L):p) {
+      r_ij <- core[[paste0(i, ":", j)]]$methods[[method]]$r
+      cmat[i, j] <- r_ij; cmat[j, i] <- r_ij
+    }
+  }
+  cmat
 }
 
 #' Correlation Matrix & Pairwise Tests (`multipleCorrelations`).
@@ -766,14 +754,13 @@ multipleCorrelations <- jaspNg::jasp_analysis(
   p_vars <- setdiff(unique(opts$partial_out_variables[nzchar(opts$partial_out_variables)]), vars)
   all_cols <- c(vars, p_vars)
 
-  if (length(vars) < 2L || !.has_cols(data, all_cols)) {
-    return(report)
-  }
+  if (length(vars) < 2L || !.has_cols(data, all_cols)) return(report)
 
-  methods <- character(0)
-  if (isTRUE(opts$pearson))        methods <- c(methods, "pearson")
-  if (isTRUE(opts$spearman))       methods <- c(methods, "spearman")
-  if (isTRUE(opts$kendalls_tau_b)) methods <- c(methods, "kendall")
+  methods <- c(
+    if (isTRUE(opts$pearson)) "pearson",
+    if (isTRUE(opts$spearman)) "spearman",
+    if (isTRUE(opts$kendalls_tau_b)) "kendall"
+  )
   if (length(methods) == 0L) {
     report$callout("noMethod", "Please select at least one correlation coefficient (Pearson, Spearman, or Kendall).", level = "info")
     return(report)
@@ -781,12 +768,12 @@ multipleCorrelations <- jaspNg::jasp_analysis(
 
   df_all <- data$select(all_cols)$to_data_frame(include_row_id = TRUE)
   rids_all <- as.integer(df_all[["__row_id"]])
-  df_mat <- as.data.frame(lapply(vars, function(v) as.numeric(df_all[[v]])), stringsAsFactors = FALSE)
+  df_mat <- as.data.frame(lapply(vars, function(v) jaspNg::jasp_to_numeric(df_all[[v]])), stringsAsFactors = FALSE)
   names(df_mat) <- paste0("v", seq_along(vars))
 
   has_partial <- length(p_vars) > 0L
   Z_mat <- if (has_partial) {
-    zm <- as.data.frame(lapply(p_vars, function(v) as.numeric(df_all[[v]])), stringsAsFactors = FALSE)
+    zm <- as.data.frame(lapply(p_vars, function(v) jaspNg::jasp_to_numeric(df_all[[v]])), stringsAsFactors = FALSE)
     names(zm) <- paste0("z", seq_along(p_vars))
     zm
   } else NULL
@@ -796,8 +783,7 @@ multipleCorrelations <- jaspNg::jasp_analysis(
   disp_pvars <- if (has_partial) vapply(p_vars, function(v) .disp(data, v), character(1L), USE.NAMES = FALSE) else character(0)
   alt_r <- .r_alt(opts$alternative)
 
-  df_work <- df_mat
-  Z_work  <- Z_mat
+  df_work <- df_mat; Z_work <- Z_mat
   if (identical(opts$na_action, "listwise")) {
     all_ok <- if (is.null(Z_work)) stats::complete.cases(df_work) else stats::complete.cases(df_work, Z_work)
     df_work <- df_work[all_ok, , drop = FALSE]
@@ -811,17 +797,10 @@ multipleCorrelations <- jaspNg::jasp_analysis(
     for (j in (i + 1L):p) {
       jaspNg::jasp_check_cancelled()
       key <- paste0(i, ":", j)
-      if (is.null(Z_work)) {
-        ok <- stats::complete.cases(df_work[[i]], df_work[[j]])
-        xv <- as.numeric(df_work[[i]][ok])
-        yv <- as.numeric(df_work[[j]][ok])
-        Zv <- NULL
-      } else {
-        ok <- stats::complete.cases(df_work[[i]], df_work[[j]], Z_work)
-        xv <- as.numeric(df_work[[i]][ok])
-        yv <- as.numeric(df_work[[j]][ok])
-        Zv <- as.matrix(Z_work[ok, , drop = FALSE])
-      }
+      ok <- if (is.null(Z_work)) stats::complete.cases(df_work[[i]], df_work[[j]]) else stats::complete.cases(df_work[[i]], df_work[[j]], Z_work)
+      xv <- as.numeric(df_work[[i]][ok])
+      yv <- as.numeric(df_work[[j]][ok])
+      Zv <- if (is.null(Z_work)) NULL else as.matrix(Z_work[ok, , drop = FALSE])
       n_ij <- length(xv)
       rec_methods <- list()
       ci_methods  <- list()
@@ -830,22 +809,21 @@ multipleCorrelations <- jaspNg::jasp_analysis(
         cm <- .mc_pair_core_step(xv = xv, yv = yv, Zv = Zv, method = m)
         p_sel <- cm$p[[alt_r]]
         rec_methods[[m]] <- list(
-          r = cm$r, p = p_sel, vsmpr = .vovk_sellke_mpr(p_sel),
+          r = cm$r, p = p_sel, vsmpr = jaspStatsNg::js_vovk_sellke_mpr(p_sel),
           cov = cm$cov, effect_size = cm$effect_size
         )
         if (isTRUE(opts$ci)) {
-          if (isTRUE(opts$ci_bootstrap) && n_ij >= 4L) {
-            b_res <- .mc_boot_step(xv = xv, yv = yv, method = m, boot_samples = as.integer(opts$ci_bootstrap_samples))
-            ci_methods[[m]] <- .mc_boot_ci(b_res, opts$ci_level)
+          ci_methods[[m]] <- if (isTRUE(opts$ci_bootstrap) && n_ij >= 4L) {
+            .mc_boot_ci(.mc_boot_step(xv = xv, yv = yv, method = m, boot_samples = as.integer(opts$ci_bootstrap_samples)), opts$ci_level)
           } else if (!has_partial) {
-            ci_methods[[m]] <- .mc_ci_step(
+            .mc_ci_step(
               r = cm$r, n = cm$n,
               x = if (identical(m, "kendall")) xv else NULL,
               y = if (identical(m, "kendall")) yv else NULL,
               method = m, ci_level = opts$ci_level, alt_r = alt_r
             )
           } else {
-            ci_methods[[m]] <- c(lower = NA_real_, upper = NA_real_)
+            c(lower = NA_real_, upper = NA_real_)
           }
         }
       }
@@ -876,29 +854,13 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       jaspNg::jasp_col("separator", "", "string"),
       jaspNg::jasp_col("variable2", "Variable", "string")
     )
-    if (isTRUE(opts$sample_size)) {
-      cols[[length(cols) + 1L]] <- jaspNg::jasp_col("sample.size", "n", "int")
-    }
-    for (m in methods) {
-      over_m <- if (length(methods) > 1L) method_lbls[[m]] else NULL
-      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_estimate"), r_title[[m]], "number", overtitle = over_m)
-      if (isTRUE(opts$significance_report)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_p.value"), "p", "pvalue", overtitle = over_m)
-      }
-      if (isTRUE(opts$vovk_sellke)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_vsmpr"), "VS-MPR", "number", overtitle = over_m)
-      }
-      if (isTRUE(opts$ci)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_lower.ci"), sprintf("Lower %s%% CI", ci_pct), "number", overtitle = over_m)
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_upper.ci"), sprintf("Upper %s%% CI", ci_pct), "number", overtitle = over_m)
-      }
-      if (isTRUE(opts$effect_size) && identical(m, "pearson")) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_effectSize"), "Fisher's z", "number", overtitle = over_m)
-      }
-      if (isTRUE(opts$covariance) && identical(m, "pearson")) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_cov"), "Covariance", "number", overtitle = over_m)
-      }
-    }
+    if (isTRUE(opts$sample_size)) cols[[length(cols) + 1L]] <- jaspNg::jasp_col("sample.size", "n", "int")
+    cols <- .mc_append_method_cols(
+      cols, methods, opts, r_title,
+      overtitle_fn = function(m) if (length(methods) > 1L) method_lbls[[m]] else NULL,
+      ci_lo_lbl    = sprintf("Lower %s%% CI", ci_pct),
+      ci_hi_lbl    = sprintf("Upper %s%% CI", ci_pct)
+    )
 
     rows <- list()
     for (i in seq_len(p - 1L)) {
@@ -907,19 +869,7 @@ multipleCorrelations <- jaspNg::jasp_analysis(
         rec <- core[[key]]
         row <- list(variable1 = disp_vars[i], separator = "-", variable2 = disp_vars[j])
         if (isTRUE(opts$sample_size)) row$sample.size <- rec$n
-        for (m in methods) {
-          mr <- rec$methods[[m]]
-          row[[paste0(m, "_estimate")]] <- mr$r
-          if (isTRUE(opts$significance_report)) row[[paste0(m, "_p.value")]] <- mr$p
-          if (isTRUE(opts$vovk_sellke)) row[[paste0(m, "_vsmpr")]] <- mr$vsmpr
-          if (isTRUE(opts$ci)) {
-            row[[paste0(m, "_lower.ci")]] <- ci_res[[key]][[m]][["lower"]]
-            row[[paste0(m, "_upper.ci")]] <- ci_res[[key]][[m]][["upper"]]
-          }
-          if (isTRUE(opts$effect_size) && identical(m, "pearson")) row[[paste0(m, "_effectSize")]] <- mr$effect_size
-          if (isTRUE(opts$covariance) && identical(m, "pearson"))  row[[paste0(m, "_cov")]] <- mr$cov
-        }
-        rows[[length(rows) + 1L]] <- row
+        rows[[length(rows) + 1L]] <- .mc_fill_method_cells(row, rec$methods, ci_res[[key]], methods, opts)
       }
     }
     report$table("mainTable", tbl_title, columns = cols, rows = rows, footnotes = flag_fn)
@@ -930,73 +880,35 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       if (isTRUE(opts$sample_size)) {
         cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_sample.size"), "n", "int", overtitle = ov_j)
       }
-      for (m in methods) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_estimate"), r_title[[m]], "number", overtitle = ov_j)
-        if (isTRUE(opts$significance_report)) {
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_p.value"), "p", "pvalue", overtitle = ov_j)
-        }
-        if (isTRUE(opts$vovk_sellke)) {
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_vsmpr"), "VS-MPR", "number", overtitle = ov_j)
-        }
-        if (isTRUE(opts$ci)) {
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_lower.ci"), "Lower CI", "number", overtitle = ov_j)
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_upper.ci"), "Upper CI", "number", overtitle = ov_j)
-        }
-        if (isTRUE(opts$effect_size) && identical(m, "pearson")) {
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_effectSize"), "Fisher's z", "number", overtitle = ov_j)
-        }
-        if (isTRUE(opts$covariance) && identical(m, "pearson")) {
-          cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(vj, "_", m, "_cov"), "Covariance", "number", overtitle = ov_j)
-        }
-      }
+      cols <- .mc_append_method_cols(
+        cols, methods, opts, r_title, prefix = paste0(vj, "_"),
+        overtitle_fn = function(m) ov_j, ci_lo_lbl = "Lower CI", ci_hi_lbl = "Upper CI"
+      )
     }
 
-    rows <- list()
-    for (i in seq_len(p)) {
+    rows <- lapply(seq_len(p), function(i) {
       row <- list(var1 = disp_vars[i])
       for (j in seq_len(p)) {
-        vj <- paste0("v", j)
+        vj <- paste0("v", j); pref <- paste0(vj, "_")
         if (j <= i) {
-          if (isTRUE(opts$sample_size)) row[[paste0(vj, "_sample.size")]] <- NA_integer_
-          for (m in methods) {
-            row[[paste0(vj, "_", m, "_estimate")]] <- NA_real_
-            if (isTRUE(opts$significance_report)) row[[paste0(vj, "_", m, "_p.value")]] <- NA_real_
-            if (isTRUE(opts$vovk_sellke)) row[[paste0(vj, "_", m, "_vsmpr")]] <- NA_real_
-            if (isTRUE(opts$ci)) {
-              row[[paste0(vj, "_", m, "_lower.ci")]] <- NA_real_
-              row[[paste0(vj, "_", m, "_upper.ci")]] <- NA_real_
-            }
-            if (isTRUE(opts$effect_size) && identical(m, "pearson")) row[[paste0(vj, "_", m, "_effectSize")]] <- NA_real_
-            if (isTRUE(opts$covariance) && identical(m, "pearson"))  row[[paste0(vj, "_", m, "_cov")]] <- NA_real_
-          }
+          if (isTRUE(opts$sample_size)) row[[paste0(pref, "sample.size")]] <- NA_integer_
+          row <- .mc_fill_method_cells(row, NULL, NULL, methods, opts, prefix = pref)
         } else {
           key <- paste0(i, ":", j)
           rec <- core[[key]]
-          if (isTRUE(opts$sample_size)) row[[paste0(vj, "_sample.size")]] <- rec$n
-          for (m in methods) {
-            mr <- rec$methods[[m]]
-            row[[paste0(vj, "_", m, "_estimate")]] <- mr$r
-            if (isTRUE(opts$significance_report)) row[[paste0(vj, "_", m, "_p.value")]] <- mr$p
-            if (isTRUE(opts$vovk_sellke)) row[[paste0(vj, "_", m, "_vsmpr")]] <- mr$vsmpr
-            if (isTRUE(opts$ci)) {
-              row[[paste0(vj, "_", m, "_lower.ci")]] <- ci_res[[key]][[m]][["lower"]]
-              row[[paste0(vj, "_", m, "_upper.ci")]] <- ci_res[[key]][[m]][["upper"]]
-            }
-            if (isTRUE(opts$effect_size) && identical(m, "pearson")) row[[paste0(vj, "_", m, "_effectSize")]] <- mr$effect_size
-            if (isTRUE(opts$covariance) && identical(m, "pearson"))  row[[paste0(vj, "_", m, "_cov")]] <- mr$cov
-          }
+          if (isTRUE(opts$sample_size)) row[[paste0(pref, "sample.size")]] <- rec$n
+          row <- .mc_fill_method_cells(row, rec$methods, ci_res[[key]], methods, opts, prefix = pref)
         }
       }
-      rows[[length(rows) + 1L]] <- row
-    }
+      row
+    })
     report$table("mainTable", tbl_title, columns = cols, rows = rows, footnotes = flag_fn)
   }
 
   # Optional Means & SDs
   if (isTRUE(opts$means_and_sd)) {
     d_rows <- lapply(seq_along(all_cols), function(k) {
-      vals <- as.numeric(df_all[[all_cols[k]]])
-      dv <- .vec_descriptives(vals)
+      dv <- .vec_descriptives(jaspNg::jasp_to_numeric(df_all[[all_cols[k]]]))
       list(var = .disp(data, all_cols[k]), N = dv$n, mean = dv$mean, SD = dv$sd, SE = dv$se)
     })
     report$table("descriptivesTable", "Descriptives", columns = list(
@@ -1016,8 +928,8 @@ multipleCorrelations <- jaspNg::jasp_analysis(
         ok <- stats::complete.cases(df_mat[[i]], df_mat[[j]])
         xv <- df_mat[[i]][ok]; yv <- df_mat[[j]][ok]
         n_ij <- length(xv)
-        cp_val <- if (n_ij > 0L) sum((xv - mean(xv)) * (yv - mean(yv))) else NA_real_
-        cv_val <- if (n_ij > 1L) cp_val / (n_ij - 1.0) else NA_real_
+        cv_val <- jaspStatsNg::js_safe_cov_pair(xv, yv)
+        cp_val <- if (n_ij > 1L) cv_val * (n_ij - 1.0) else if (n_ij == 1L) 0.0 else NA_real_
         cp_rows[[length(cp_rows) + 1L]] <- list(
           variable1 = disp_vars[i], variable2 = disp_vars[j],
           n = as.integer(n_ij), ss_cp = cp_val, cov = cv_val
@@ -1039,24 +951,11 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       isTRUE(opts$assumption_check_multivariate_mardia) ||
       isTRUE(opts$assumption_check_multivariate_energy)) {
     mv_mat <- as.matrix(df_mat[stats::complete.cases(df_mat), , drop = FALSE])
-    mv_rows <- list()
-    if (isTRUE(opts$assumption_check_multivariate_shapiro)) {
-      st <- jaspStatsNg::js_multivariate_shapiro(mv_mat)
-      mv_rows[[length(mv_rows) + 1L]] <- list(test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value)
-    }
-    if (isTRUE(opts$assumption_check_multivariate_royston)) {
-      rt <- jaspStatsNg::js_royston_test(mv_mat)
-      mv_rows[[length(mv_rows) + 1L]] <- list(test = "Royston", statistic = rt$statistic, p = rt$p.value)
-    }
-    if (isTRUE(opts$assumption_check_multivariate_mardia)) {
-      mt <- jaspStatsNg::js_mardia_test(mv_mat, ddof = 0L)
-      mv_rows[[length(mv_rows) + 1L]] <- list(test = "Mardia Skewness", statistic = mt$skew_stat, p = mt$skew_p)
-      mv_rows[[length(mv_rows) + 1L]] <- list(test = "Mardia Kurtosis", statistic = mt$kurt_stat, p = mt$kurt_p)
-    }
-    if (isTRUE(opts$assumption_check_multivariate_energy)) {
-      et <- .mc_energy_test_step(mv_mat)
-      mv_rows[[length(mv_rows) + 1L]] <- list(test = "Energy", statistic = et$statistic, p = et$p.value)
-    }
+    mv_rows <- .mc_normality_rows(
+      mv_mat,
+      opts$assumption_check_multivariate_shapiro, opts$assumption_check_multivariate_royston,
+      opts$assumption_check_multivariate_mardia, opts$assumption_check_multivariate_energy
+    )
     report$table("multivariateAssumptionsTable", "Multivariate Normality Tests", columns = list(
       jaspNg::jasp_col("test", "Test", "string"),
       jaspNg::jasp_col("statistic", "Statistic", "number"),
@@ -1074,24 +973,12 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       for (j in (i + 1L):p) {
         pm <- cbind(df_mat[[i]], df_mat[[j]])
         pm <- pm[stats::complete.cases(pm), , drop = FALSE]
-        pair_lbl <- sprintf("%s - %s", disp_vars[i], disp_vars[j])
-        if (isTRUE(opts$assumption_check_pairwise_shapiro)) {
-          st <- jaspStatsNg::js_multivariate_shapiro(pm)
-          pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value)
-        }
-        if (isTRUE(opts$assumption_check_pairwise_royston)) {
-          rt <- jaspStatsNg::js_royston_test(pm)
-          pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Royston", statistic = rt$statistic, p = rt$p.value)
-        }
-        if (isTRUE(opts$assumption_check_pairwise_mardia)) {
-          mt <- jaspStatsNg::js_mardia_test(pm, ddof = 0L)
-          pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Mardia Skewness", statistic = mt$skew_stat, p = mt$skew_p)
-          pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Mardia Kurtosis", statistic = mt$kurt_stat, p = mt$kurt_p)
-        }
-        if (isTRUE(opts$assumption_check_pairwise_energy)) {
-          et <- .mc_energy_test_step(pm)
-          pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Energy", statistic = et$statistic, p = et$p.value)
-        }
+        pw_rows <- c(pw_rows, .mc_normality_rows(
+          pm,
+          opts$assumption_check_pairwise_shapiro, opts$assumption_check_pairwise_royston,
+          opts$assumption_check_pairwise_mardia, opts$assumption_check_pairwise_energy,
+          pair_lbl = sprintf("%s - %s", disp_vars[i], disp_vars[j])
+        ))
       }
     }
     report$table("pairwiseAssumptionsTable", "Pairwise Normality Tests", columns = list(
@@ -1118,8 +1005,7 @@ multipleCorrelations <- jaspNg::jasp_analysis(
             stats::complete.cases(df_mat[[i]], df_mat[[j]])
           }
           if (sum(ok) < 2L) next
-          xv <- as.numeric(df_mat[[i]][ok])
-          yv <- as.numeric(df_mat[[j]][ok])
+          xv <- as.numeric(df_mat[[i]][ok]); yv <- as.numeric(df_mat[[j]][ok])
           if (has_partial) {
             X_z <- cbind(1.0, as.matrix(Z_mat[ok, , drop = FALSE]))
             xv <- as.numeric(stats::lm.fit(X_z, xv)$residuals)
@@ -1127,23 +1013,14 @@ multipleCorrelations <- jaspNg::jasp_analysis(
             xlbl <- paste0(disp_vars[i], " (Residuals)")
             ylbl <- paste0(disp_vars[j], " (Residuals)")
           } else {
-            xlbl <- disp_vars[i]
-            ylbl <- disp_vars[j]
+            xlbl <- disp_vars[i]; ylbl <- disp_vars[j]
           }
           sp <- .plot_scatter_with_pi(
-            x          = xv,
-            y          = yv,
-            row_ids    = rids_all[ok],
-            x_label    = xlbl,
-            y_label    = ylbl,
-            regression = TRUE,
-            show_ci    = isTRUE(opts$scatter_plot_ci),
-            ci_level   = opts$scatter_plot_ci_level,
-            show_pi    = isTRUE(opts$scatter_plot_prediction_interval),
-            pi_level   = opts$scatter_plot_prediction_interval_level,
-            marginal   = isTRUE(opts$scatter_plot_density),
-            width      = 460L,
-            height     = 340L
+            x = xv, y = yv, row_ids = rids_all[ok], x_label = xlbl, y_label = ylbl,
+            regression = TRUE, show_ci = isTRUE(opts$scatter_plot_ci), ci_level = opts$scatter_plot_ci_level,
+            show_pi = isTRUE(opts$scatter_plot_prediction_interval),
+            pi_level = opts$scatter_plot_prediction_interval_level,
+            marginal = isTRUE(opts$scatter_plot_density), width = 460L, height = 340L
           )
           pid <- if (p == 2L) "scatterPlot" else sprintf("scatterPlot_%d_%d", i, j)
           if (!is.null(sp)) {
@@ -1153,22 +1030,19 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       }
     } else {
       m_first <- methods[1L]
-      smat <- diag(1.0, p)
+      smat <- .mc_cor_matrix(core, p, m_first)
       ci_lo_mat <- if (isTRUE(opts$ci) && isTRUE(opts$scatter_plot_statistic)) matrix(NA_real_, p, p) else NULL
       ci_hi_mat <- if (isTRUE(opts$ci) && isTRUE(opts$scatter_plot_statistic)) matrix(NA_real_, p, p) else NULL
-      for (i in seq_len(p - 1L)) {
-        for (j in (i + 1L):p) {
-          key <- paste0(i, ":", j)
-          r_ij <- core[[key]]$methods[[m_first]]$r
-          smat[i, j] <- r_ij; smat[j, i] <- r_ij
-          if (!is.null(ci_lo_mat)) {
+      if (!is.null(ci_lo_mat)) {
+        for (i in seq_len(p - 1L)) {
+          for (j in (i + 1L):p) {
+            key <- paste0(i, ":", j)
             ci_lo_mat[i, j] <- ci_res[[key]][[m_first]][["lower"]]; ci_lo_mat[j, i] <- ci_lo_mat[i, j]
             ci_hi_mat[i, j] <- ci_res[[key]][[m_first]][["upper"]]; ci_hi_mat[j, i] <- ci_hi_mat[i, j]
           }
         }
       }
-      grid_df <- df_mat
-      grid_lbls <- disp_vars
+      grid_df <- df_mat; grid_lbls <- disp_vars
       if (has_partial) {
         ok_all <- stats::complete.cases(df_mat, Z_mat)
         if (sum(ok_all) >= 3L) {
@@ -1180,14 +1054,9 @@ multipleCorrelations <- jaspNg::jasp_analysis(
         }
       }
       grid_sp <- jaspGraphsNg::jg_correlation_matrix_grid(
-        columns      = grid_df,
-        var_labels   = grid_lbls,
-        show_density = isTRUE(opts$scatter_plot_density),
-        stat_mat     = if (isTRUE(opts$scatter_plot_statistic)) smat else NULL,
-        stat_prefix  = r_sym[[m_first]],
-        ci_lower_mat = ci_lo_mat,
-        ci_upper_mat = ci_hi_mat,
-        cell_size    = 145L
+        columns = grid_df, var_labels = grid_lbls, show_density = isTRUE(opts$scatter_plot_density),
+        stat_mat = if (isTRUE(opts$scatter_plot_statistic)) smat else NULL, stat_prefix = r_sym[[m_first]],
+        ci_lower_mat = ci_lo_mat, ci_upper_mat = ci_hi_mat, cell_size = 145L
       )
       if (!is.null(grid_sp)) {
         report$plot("scatterPlot", "Correlation Matrix Plot", grid_sp, width = 480L, height = 440L)
@@ -1198,17 +1067,15 @@ multipleCorrelations <- jaspNg::jasp_analysis(
   # Heatmap plot(s)
   if (isTRUE(opts$heatmap_plot)) {
     for (m in methods) {
-      cmat <- diag(1.0, p)
-      for (i in seq_len(p - 1L)) {
-        for (j in (i + 1L):p) {
-          r_ij <- core[[paste0(i, ":", j)]]$methods[[m]]$r
-          cmat[i, j] <- r_ij; cmat[j, i] <- r_ij
-        }
-      }
-      hm <- .plot_cor_heatmap(cmat, disp_vars, method_label = r_title[[m]], width = 440L, height = 360L)
-      if (!is.null(hm)) {
-        report$plot(paste0("heatmap_", m), sprintf("Heatmap: %s", r_title[[m]]), hm, width = 440L, height = 360L)
-      }
+      cmat <- .mc_cor_matrix(core, p, m)
+      cmat[!is.finite(cmat)] <- 0.0
+      hm <- jaspGraphsNg::jg_heatmap(
+        row_labels = disp_vars, col_labels = disp_vars, values = cmat,
+        value_label = r_title[[m]], annotate = TRUE, value_format = ".2f",
+        color_scheme = "redblue", domain = c(-1.0, 1.0), domain_mid = 0.0,
+        width = 440L, height = 360L
+      )
+      report$plot(paste0("heatmap_", m), sprintf("Heatmap: %s", r_title[[m]]), hm, width = 440L, height = 360L)
     }
   }
 

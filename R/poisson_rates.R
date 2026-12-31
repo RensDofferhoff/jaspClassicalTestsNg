@@ -22,28 +22,12 @@ OneSamplePoissonRateOptions <- jaspNg::jasp_options(
 
 .pr_extract_raw_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(view, count_col, time_col = "") {
   df <- view$to_data_frame()
-  cnt <- as.numeric(df[[count_col]])
-  if (any(is.infinite(cnt))) {
-    jaspNg::jasp_validation_error("Count/Occurrences must not contain infinite values.", option = "count")
-  }
+  cnt <- .coerce_nonneg_num(df[[count_col]], label = "Count/Occurrences", option = "count", require_any = TRUE)
   cnt_ok <- cnt[!is.na(cnt)]
-  if (length(cnt_ok) == 0L) {
-    jaspNg::jasp_validation_error("Count/Occurrences contains no observed values.", option = "count")
-  }
-  if (any(cnt_ok < 0)) {
-    jaspNg::jasp_validation_error("Count/Occurrences must not contain negative values.", option = "count")
-  }
   events <- as.integer(round(sum(cnt_ok)))
   if (nzchar(time_col)) {
-    tm <- as.numeric(df[[time_col]])
-    if (any(is.infinite(tm))) {
-      jaspNg::jasp_validation_error("Interval must not contain infinite values.", option = "time")
-    }
-    tm_ok <- tm[!is.na(tm)]
-    if (any(tm_ok < 0)) {
-      jaspNg::jasp_validation_error("Interval must not contain negative values.", option = "time")
-    }
-    time_val <- sum(tm_ok)
+    tm <- .coerce_nonneg_num(df[[time_col]], label = "Interval", option = "time")
+    time_val <- sum(tm[!is.na(tm)])
   } else {
     time_val <- as.numeric(length(cnt_ok))
   }
@@ -61,45 +45,24 @@ OneSamplePoissonRateOptions <- jaspNg::jasp_options(
 
     if (isTRUE(run_exact)) {
       pt <- stats::poisson.test(
-        x           = as.integer(events),
-        T           = as.numeric(time_val),
-        r           = as.numeric(test_rate),
-        alternative = alt_r,
-        conf.level  = as.numeric(conf_level)
+        x = as.integer(events), T = as.numeric(time_val), r = as.numeric(test_rate),
+        alternative = alt_r, conf.level = as.numeric(conf_level)
       )
       out$exact <- list(
-        method    = "Exact",
-        events    = as.integer(events),
-        time      = as.numeric(time_val),
-        rate      = rate,
-        statistic = NA_real_,
-        pValue    = as.numeric(pt$p.value),
-        ciLower   = as.numeric(pt$conf.int[1L]),
-        ciUpper   = as.numeric(pt$conf.int[2L])
+        method = "Exact", events = as.integer(events), time = as.numeric(time_val),
+        rate = rate, statistic = NA_real_, pValue = as.numeric(pt$p.value),
+        ciLower = as.numeric(pt$conf.int[1L]), ciUpper = as.numeric(pt$conf.int[2L])
       )
     }
 
     if (isTRUE(run_normal)) {
       z_stat <- (as.numeric(events) - test_rate * time_val) / sqrt(test_rate * time_val)
-      p_val <- switch(alt_r,
-        two.sided = 2.0 * stats::pnorm(-abs(z_stat)),
-        greater   = stats::pnorm(z_stat, lower.tail = FALSE),
-        less      = stats::pnorm(z_stat)
-      )
-      alpha <- 1.0 - conf_level
-      z_crit <- stats::qnorm(1.0 - alpha / if (identical(alt_r, "two.sided")) 2.0 else 1.0)
-      se <- sqrt(rate / time_val)
-      ci_lo <- if (identical(alt_r, "less")) 0.0 else max(0.0, rate - z_crit * se)
-      ci_hi <- if (identical(alt_r, "greater")) Inf else (rate + z_crit * se)
+      ci <- jaspStatsNg::js_z_ci(rate, sqrt(rate / time_val), ci_level = conf_level, alternative = alt_r)
+      ci[1L] <- pmax(0.0, ci[1L])
       out$normal <- list(
-        method    = "Normal approx.",
-        events    = as.integer(events),
-        time      = as.numeric(time_val),
-        rate      = rate,
-        statistic = as.numeric(z_stat),
-        pValue    = as.numeric(p_val),
-        ciLower   = as.numeric(ci_lo),
-        ciUpper   = as.numeric(ci_hi)
+        method = "Normal approx.", events = as.integer(events), time = as.numeric(time_val),
+        rate = rate, statistic = as.numeric(z_stat), pValue = as.numeric(.tail_p(z_stat, alt_r)),
+        ciLower = as.numeric(ci[1L]), ciUpper = as.numeric(ci[2L])
       )
     }
     out
@@ -112,7 +75,7 @@ oneSamplePoissonRate <- jaspNg::jasp_analysis(
   options    = OneSamplePoissonRateOptions,
   input_mode = "multi"
 ) %jasp% function(datasets, opts) {
-  data <- if (length(datasets) > 0L) datasets[[1L]] else NULL
+  data <- jaspNg::jasp_resolve_dataset(datasets)
   report <- jaspNg::jasp_report()
 
   if (!is.finite(opts$test_rate) || opts$test_rate <= 0) {
@@ -163,27 +126,20 @@ oneSamplePoissonRate <- jaspNg::jasp_analysis(
   fns <- character(0)
   if (ready) {
     res <- .pr_one_sample_step(
-      events      = ev_data$events,
-      time_val    = ev_data$time,
-      test_rate   = opts$test_rate,
-      alternative = opts$alternative,
-      conf_level  = opts$conf_level,
-      run_exact   = opts$exact_test,
-      run_normal  = opts$normal_approx
+      events = ev_data$events, time_val = ev_data$time, test_rate = opts$test_rate,
+      alternative = opts$alternative, conf_level = opts$conf_level,
+      run_exact = opts$exact_test, run_normal = opts$normal_approx
     )
-    add_row <- function(rec) {
-      if (is.null(rec)) return()
+    for (rec in list(res$exact, res$normal)) {
+      if (is.null(rec)) next
       r <- list(method = rec$method, events = rec$events, time = rec$time, rate = rec$rate, pValue = rec$pValue)
       if (isTRUE(opts$normal_approx)) r$statistic <- rec$statistic
       if (isTRUE(opts$rate_ci)) { r$ciLower <- rec$ciLower; r$ciUpper <- rec$ciUpper }
-      rows[[length(rows) + 1L]] <<- r
+      rows[[length(rows) + 1L]] <- r
     }
-    add_row(res$exact)
-    add_row(res$normal)
 
     r0 <- opts$test_rate
-    alt_r <- .r_alt(opts$alternative)
-    fns <- c(fns, switch(alt_r,
+    fns <- c(fns, switch(.r_alt(opts$alternative),
       two.sided = sprintf("Alternative hypothesis: Rate \u2260 %.4g.", r0),
       greater   = sprintf("Alternative hypothesis: Rate > %.4g.", r0),
       less      = sprintf("Alternative hypothesis: Rate < %.4g.", r0)
@@ -199,52 +155,37 @@ oneSamplePoissonRate <- jaspNg::jasp_analysis(
 # =============================================================================
 
 TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
-  input_type            = jaspNg::opt_enum(c("rawData", "summarized"), default = "rawData"),
-  count                 = jaspNg::opt_var(default = ""),
-  group                 = jaspNg::opt_var(default = ""),
-  time                  = jaspNg::opt_var(default = ""),
-  group_one_name        = jaspNg::opt_string(default = ""),
-  group_one_occurrences = jaspNg::opt_int(default = 1L, min = 0L),
-  group_one_interval    = jaspNg::opt_number(default = 1.0, min = 0.0),
-  group_two_name        = jaspNg::opt_string(default = ""),
-  group_two_occurrences = jaspNg::opt_int(default = 1L, min = 0L),
-  group_two_interval    = jaspNg::opt_number(default = 1.0, min = 0.0),
-  test_target           = jaspNg::opt_enum(c("difference", "ratio"), default = "difference"),
-  ratio_ci              = jaspNg::opt_bool(default = FALSE),
-  conf_level            = jaspNg::opt_ci(default = 0.95),
-  ci_method             = jaspNg::opt_enum(c("exact", "normal"), default = "exact"),
-  exact_test            = jaspNg::opt_bool(default = TRUE),
-  normal_approx         = jaspNg::opt_bool(default = FALSE),
-  pooled_se             = jaspNg::opt_bool(default = TRUE),
-  test_ratio            = jaspNg::opt_number(default = 1.0, min = 0.0),
-  test_difference       = jaspNg::opt_number(default = 0.0),
-  alternative           = jaspNg::opt_enum(c("two.sided", "twoSided", "greater", "less"), default = "two.sided"),
-  descriptives          = jaspNg::opt_bool(default = TRUE),
-  descriptive_ci        = jaspNg::opt_bool(default = FALSE),
+  input_type             = jaspNg::opt_enum(c("rawData", "summarized"), default = "rawData"),
+  count                  = jaspNg::opt_var(default = ""),
+  group                  = jaspNg::opt_var(default = ""),
+  time                   = jaspNg::opt_var(default = ""),
+  group_one_name         = jaspNg::opt_string(default = ""),
+  group_one_occurrences  = jaspNg::opt_int(default = 1L, min = 0L),
+  group_one_interval     = jaspNg::opt_number(default = 1.0, min = 0.0),
+  group_two_name         = jaspNg::opt_string(default = ""),
+  group_two_occurrences  = jaspNg::opt_int(default = 1L, min = 0L),
+  group_two_interval     = jaspNg::opt_number(default = 1.0, min = 0.0),
+  test_target            = jaspNg::opt_enum(c("difference", "ratio"), default = "difference"),
+  ratio_ci               = jaspNg::opt_bool(default = FALSE),
+  conf_level             = jaspNg::opt_ci(default = 0.95),
+  ci_method              = jaspNg::opt_enum(c("exact", "normal"), default = "exact"),
+  exact_test             = jaspNg::opt_bool(default = TRUE),
+  normal_approx          = jaspNg::opt_bool(default = FALSE),
+  pooled_se              = jaspNg::opt_bool(default = TRUE),
+  test_ratio             = jaspNg::opt_number(default = 1.0, min = 0.0),
+  test_difference        = jaspNg::opt_number(default = 0.0),
+  alternative            = jaspNg::opt_enum(c("two.sided", "twoSided", "greater", "less"), default = "two.sided"),
+  descriptives           = jaspNg::opt_bool(default = TRUE),
+  descriptive_ci         = jaspNg::opt_bool(default = FALSE),
   descriptive_conf_level = jaspNg::opt_ci(default = 0.95)
 )
 
 .tr_extract_raw_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(view, count_col, group_col, time_col = "") {
     df <- view$to_data_frame()
-    cnt <- as.numeric(df[[count_col]])
+    cnt <- .coerce_nonneg_num(df[[count_col]], label = "Count/Occurrences", option = "count")
     grp <- df[[group_col]]
-    tm  <- if (nzchar(time_col)) as.numeric(df[[time_col]]) else NULL
-
-    if (any(is.infinite(cnt))) {
-      jaspNg::jasp_validation_error("Count/Occurrences must not contain infinite values.", option = "count")
-    }
-    if (any(cnt[!is.na(cnt)] < 0)) {
-      jaspNg::jasp_validation_error("Count/Occurrences must not contain negative values.", option = "count")
-    }
-    if (!is.null(tm)) {
-      if (any(is.infinite(tm))) {
-        jaspNg::jasp_validation_error("Interval must not contain infinite values.", option = "time")
-      }
-      if (any(tm[!is.na(tm)] < 0)) {
-        jaspNg::jasp_validation_error("Interval must not contain negative values.", option = "time")
-      }
-    }
+    tm  <- if (nzchar(time_col)) .coerce_nonneg_num(df[[time_col]], label = "Interval", option = "time") else NULL
 
     lvls <- jaspNg::jasp_factor_levels(grp, observed_only = TRUE)
     if (length(lvls) != 2L) {
@@ -255,24 +196,17 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
     }
 
     grp_chr <- as.character(grp)
-    groups <- vector("list", 2L)
-    for (i in 1:2) {
+    lapply(1:2, function(i) {
       mask <- !is.na(grp_chr) & (grp_chr == lvls[i])
       c_sub <- cnt[mask]
       c_sub <- c_sub[!is.na(c_sub)]
       events <- as.integer(round(sum(c_sub)))
-      if (!is.null(tm)) {
-        t_sub <- tm[mask]
-        time_val <- sum(t_sub[!is.na(t_sub)])
-      } else {
-        time_val <- as.numeric(length(c_sub))
-      }
+      time_val <- if (!is.null(tm)) sum(tm[mask][!is.na(tm[mask])]) else as.numeric(length(c_sub))
       if (!is.finite(time_val) || time_val <= 0) {
         jaspNg::jasp_validation_error(sprintf("Group '%s' must have a strictly positive total interval.", lvls[i]))
       }
-      groups[[i]] <- list(name = lvls[i], events = events, time = as.numeric(time_val), rate = events / time_val)
-    }
-    groups
+      list(name = lvls[i], events = events, time = as.numeric(time_val), rate = events / time_val)
+    })
   }
 
 .tr_group_desc_ci_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(events, time_val, conf_level) {
@@ -294,38 +228,22 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
       c(d - sqrt((r1 - ci1[1L])^2 + (ci2[2L] - r2)^2),
         d + sqrt((ci1[2L] - r1)^2 + (r2 - ci2[1L])^2))
     } else if (identical(alt_r, "greater")) {
-      l1 <- lo_lim(g1$events, g1$time)
-      u2 <- hi_lim(g2$events, g2$time)
+      l1 <- lo_lim(g1$events, g1$time); u2 <- hi_lim(g2$events, g2$time)
       c(d - sqrt((r1 - l1)^2 + (u2 - r2)^2), Inf)
     } else {
-      u1 <- hi_lim(g1$events, g1$time)
-      l2 <- lo_lim(g2$events, g2$time)
+      u1 <- hi_lim(g1$events, g1$time); l2 <- lo_lim(g2$events, g2$time)
       c(-Inf, d + sqrt((u1 - r1)^2 + (r2 - l2)^2))
     }
   }, error = function(e) c(NA_real_, NA_real_))
 }
 
-.tr_wald_diff_ci <- function(g1, g2, conf_level, alt_r) {
-  se_u <- sqrt(g1$rate / g1$time + g2$rate / g2$time)
-  if (!is.finite(se_u)) return(c(NA_real_, NA_real_))
-  d <- g1$rate - g2$rate
-  alpha <- 1.0 - conf_level
-  z <- stats::qnorm(1.0 - alpha / if (identical(alt_r, "two.sided")) 2.0 else 1.0)
-  if (identical(alt_r, "two.sided")) c(d - z * se_u, d + z * se_u)
-  else if (identical(alt_r, "greater")) c(d - z * se_u, Inf)
-  else c(-Inf, d + z * se_u)
-}
-
 .tr_ratio_ci <- function(g1, g2, test_ratio, conf_level, alt_r, ci_method) {
-  warn_note <- NULL
   if (identical(ci_method, "exact")) {
+    warn_note <- NULL
     ci <- tryCatch(
       as.numeric(stats::poisson.test(
-        x           = c(g1$events, g2$events),
-        T           = c(g1$time, g2$time),
-        r           = test_ratio,
-        alternative = alt_r,
-        conf.level  = conf_level
+        x = c(g1$events, g2$events), T = c(g1$time, g2$time),
+        r = test_ratio, alternative = alt_r, conf.level = conf_level
       )$conf.int),
       error = function(e) { warn_note <<- "Exact CI could not be computed."; c(NA_real_, NA_real_) }
     )
@@ -334,14 +252,11 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
   if (g1$events == 0L || g2$events == 0L) {
     return(list(ci = c(NA_real_, NA_real_), warn = "Normal approximation CI for ratio requires both event counts > 0."))
   }
-  alpha <- 1.0 - conf_level
-  z <- stats::qnorm(1.0 - alpha / if (identical(alt_r, "two.sided")) 2.0 else 1.0)
-  log_rat <- log(g1$rate / g2$rate)
-  se_lr <- sqrt(1.0 / g1$events + 1.0 / g2$events)
-  ci <- if (identical(alt_r, "two.sided")) c(exp(log_rat - z * se_lr), exp(log_rat + z * se_lr))
-  else if (identical(alt_r, "greater")) c(exp(log_rat - z * se_lr), Inf)
-  else c(0.0, exp(log_rat + z * se_lr))
-  list(ci = ci, warn = NULL)
+  ci <- exp(jaspStatsNg::js_z_ci(
+    log(g1$rate / g2$rate), sqrt(1.0 / g1$events + 1.0 / g2$events),
+    ci_level = conf_level, alternative = alt_r
+  ))
+  list(ci = as.numeric(ci), warn = NULL)
 }
 
 .tr_two_sample_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -354,8 +269,12 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
 
     if (is_diff) {
       ci_pair <- if (isTRUE(with_ci)) {
-        if (identical(ci_method, "exact")) .tr_mover_diff_ci(g1, g2, conf_level, alt_r)
-        else .tr_wald_diff_ci(g1, g2, conf_level, alt_r)
+        if (identical(ci_method, "exact")) {
+          .tr_mover_diff_ci(g1, g2, conf_level, alt_r)
+        } else {
+          jaspStatsNg::js_z_ci(g1$rate - g2$rate, sqrt(g1$rate / g1$time + g2$rate / g2$time),
+                               ci_level = conf_level, alternative = alt_r)
+        }
       } else c(NA_real_, NA_real_)
 
       if (isTRUE(run_exact)) {
@@ -370,14 +289,9 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
             notes <- c(notes, paste("Warning:", pt$error))
           } else {
             rows[[length(rows) + 1L]] <- list(
-              method    = "Exact",
-              rate1     = g1$rate,
-              rate2     = g2$rate,
-              effect    = g1$rate - g2$rate,
-              statistic = NA_real_,
-              pValue    = as.numeric(pt$p.value),
-              ciLower   = ci_pair[1L],
-              ciUpper   = ci_pair[2L]
+              method = "Exact", rate1 = g1$rate, rate2 = g2$rate, effect = g1$rate - g2$rate,
+              statistic = NA_real_, pValue = as.numeric(pt$p.value),
+              ciLower = ci_pair[1L], ciUpper = ci_pair[2L]
             )
           }
         }
@@ -386,10 +300,11 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
       if (isTRUE(run_normal)) {
         diff_val <- g1$rate - g2$rate
         pooled_rate <- (as.numeric(g1$events) + as.numeric(g2$events)) / (g1$time + g2$time)
-        se_pooled <- sqrt(pooled_rate * (1.0 / g1$time + 1.0 / g2$time))
-        se_unpooled <- sqrt(g1$rate / g1$time + g2$rate / g2$time)
-        se_use <- if (isTRUE(pooled_se)) se_pooled else se_unpooled
-
+        se_use <- if (isTRUE(pooled_se)) {
+          sqrt(pooled_rate * (1.0 / g1$time + 1.0 / g2$time))
+        } else {
+          sqrt(g1$rate / g1$time + g2$rate / g2$time)
+        }
         if (isTRUE(pooled_se) && test_difference != 0.0) {
           notes <- c(notes, sprintf(
             "Warning: The pooled standard error assumes a hypothesized difference of 0, but the hypothesized difference is %.4g. Select the unpooled standard error instead.",
@@ -400,20 +315,10 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
           notes <- c(notes, "Warning: Normal approximation for the difference could not be computed (zero standard error).")
         } else {
           z_stat <- (diff_val - test_difference) / se_use
-          p_val <- switch(alt_r,
-            two.sided = 2.0 * stats::pnorm(-abs(z_stat)),
-            greater   = stats::pnorm(z_stat, lower.tail = FALSE),
-            less      = stats::pnorm(z_stat)
-          )
           rows[[length(rows) + 1L]] <- list(
-            method    = "Normal approximation",
-            rate1     = g1$rate,
-            rate2     = g2$rate,
-            effect    = diff_val,
-            statistic = as.numeric(z_stat),
-            pValue    = as.numeric(p_val),
-            ciLower   = ci_pair[1L],
-            ciUpper   = ci_pair[2L]
+            method = "Normal approximation", rate1 = g1$rate, rate2 = g2$rate, effect = diff_val,
+            statistic = as.numeric(z_stat), pValue = as.numeric(.tail_p(z_stat, alt_r)),
+            ciLower = ci_pair[1L], ciUpper = ci_pair[2L]
           )
         }
       }
@@ -437,14 +342,9 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
           notes <- c(notes, paste("Warning:", pt$error))
         } else {
           rows[[length(rows) + 1L]] <- list(
-            method    = "Exact",
-            rate1     = g1$rate,
-            rate2     = g2$rate,
-            effect    = g1$rate / g2$rate,
-            statistic = NA_real_,
-            pValue    = as.numeric(pt$p.value),
-            ciLower   = rc_obj$ci[1L],
-            ciUpper   = rc_obj$ci[2L]
+            method = "Exact", rate1 = g1$rate, rate2 = g2$rate, effect = g1$rate / g2$rate,
+            statistic = NA_real_, pValue = as.numeric(pt$p.value),
+            ciLower = rc_obj$ci[1L], ciUpper = rc_obj$ci[2L]
           )
         }
       }
@@ -455,22 +355,11 @@ TwoSamplePoissonRateOptions <- jaspNg::jasp_options(
         if (n_tot == 0.0) {
           notes <- c(notes, "Warning: Normal approximation requires at least one observed event.")
         } else {
-          p_hat <- as.numeric(g1$events) / n_tot
-          z_stat <- (p_hat - p0) / sqrt(p0 * (1.0 - p0) / n_tot)
-          p_val <- switch(alt_r,
-            two.sided = 2.0 * stats::pnorm(-abs(z_stat)),
-            greater   = stats::pnorm(z_stat, lower.tail = FALSE),
-            less      = stats::pnorm(z_stat)
-          )
+          z_stat <- (as.numeric(g1$events) / n_tot - p0) / sqrt(p0 * (1.0 - p0) / n_tot)
           rows[[length(rows) + 1L]] <- list(
-            method    = "Normal approximation",
-            rate1     = g1$rate,
-            rate2     = g2$rate,
-            effect    = g1$rate / g2$rate,
-            statistic = as.numeric(z_stat),
-            pValue    = as.numeric(p_val),
-            ciLower   = rc_obj$ci[1L],
-            ciUpper   = rc_obj$ci[2L]
+            method = "Normal approximation", rate1 = g1$rate, rate2 = g2$rate, effect = g1$rate / g2$rate,
+            statistic = as.numeric(z_stat), pValue = as.numeric(.tail_p(z_stat, alt_r)),
+            ciLower = rc_obj$ci[1L], ciUpper = rc_obj$ci[2L]
           )
         }
       }
@@ -486,7 +375,7 @@ twoSamplePoissonRate <- jaspNg::jasp_analysis(
   options    = TwoSamplePoissonRateOptions,
   input_mode = "multi"
 ) %jasp% function(datasets, opts) {
-  data <- if (length(datasets) > 0L) datasets[[1L]] else NULL
+  data <- jaspNg::jasp_resolve_dataset(datasets)
   report <- jaspNg::jasp_report()
 
   if (identical(opts$test_target, "ratio") && (!is.finite(opts$test_ratio) || opts$test_ratio <= 0)) {
@@ -514,8 +403,7 @@ twoSamplePoissonRate <- jaspNg::jasp_analysis(
       jaspNg::jasp_validation_error("Group 2 interval must be strictly positive.", option = "groupTwoInterval")
     }
     if (has_any_test) {
-      n1 <- trimws(opts$group_one_name)
-      n2 <- trimws(opts$group_two_name)
+      n1 <- trimws(opts$group_one_name); n2 <- trimws(opts$group_two_name)
       e1 <- as.integer(opts$group_one_occurrences); t1 <- as.numeric(opts$group_one_interval)
       e2 <- as.integer(opts$group_two_occurrences); t2 <- as.numeric(opts$group_two_interval)
       groups <- list(
@@ -584,18 +472,11 @@ twoSamplePoissonRate <- jaspNg::jasp_analysis(
   main_fns <- character(0)
   if (ready) {
     res <- .tr_two_sample_step(
-      g1              = groups[[1L]],
-      g2              = groups[[2L]],
-      test_target     = opts$test_target,
-      test_ratio      = opts$test_ratio,
-      test_difference = opts$test_difference,
-      alternative     = opts$alternative,
-      run_exact       = opts$exact_test,
-      run_normal      = opts$normal_approx,
-      pooled_se       = opts$pooled_se,
-      with_ci         = opts$ratio_ci,
-      ci_method       = opts$ci_method,
-      conf_level      = opts$conf_level
+      g1 = groups[[1L]], g2 = groups[[2L]], test_target = opts$test_target,
+      test_ratio = opts$test_ratio, test_difference = opts$test_difference,
+      alternative = opts$alternative, run_exact = opts$exact_test,
+      run_normal = opts$normal_approx, pooled_se = opts$pooled_se,
+      with_ci = opts$ratio_ci, ci_method = opts$ci_method, conf_level = opts$conf_level
     )
     for (rec in res$rows) {
       r <- list(method = rec$method, rate1 = rec$rate1, rate2 = rec$rate2, effect = rec$effect, pValue = rec$pValue)

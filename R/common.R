@@ -1,14 +1,14 @@
 # Shared utilities and pure-stats statistical primitives for `jaspClassicalTestsNg`.
-# Strictly zero legacy dependencies (base R + stats + boot + grDevices + jaspNg + jaspStatsNg + jaspGraphsNg).
+# Strictly zero legacy dependencies (base R + stats + boot + jaspNg + jaspStatsNg + jaspGraphsNg).
 
 `%||%` <- function(a, b) {
   if (is.null(a)) b else a
 }
 
+.VS_MPR_FOOTNOTE <- "* Vovk-Sellke Maximum p-Ratio: Based on a two-sided p-value, the maximum possible odds in favor of H\u2081 over H\u2080 equals 1/(-e p log(p)) for p \u2264 .37 (Sellke, Bayarri, & Berger, 2001)."
+
 .norm_var_opt <- function(val) {
-  if (is.null(val) || length(val) == 0L) return("")
-  s <- as.character(val)[1L]
-  if (is.na(s)) "" else s
+  jaspNg::jasp_cell_str(val, default = "")
 }
 
 .disp <- function(data, col) {
@@ -42,14 +42,20 @@
   "two.sided"
 }
 
-.with_null_device <- function(expr) {
-  grDevices::pdf(NULL)
-  on.exit(grDevices::dev.off(), add = TRUE)
-  force(expr)
-}
-
-.vovk_sellke_mpr <- function(p) {
-  jaspStatsNg::js_vovk_sellke_mpr(p)
+.tail_p <- function(stat, alt_r, df = NULL) {
+  if (is.null(df)) {
+    switch(alt_r,
+      two.sided = 2.0 * stats::pnorm(-abs(stat)),
+      greater   = stats::pnorm(stat, lower.tail = FALSE),
+      less      = stats::pnorm(stat)
+    )
+  } else {
+    switch(alt_r,
+      two.sided = 2.0 * stats::pt(-abs(stat), df = df),
+      greater   = stats::pt(stat, df = df, lower.tail = FALSE),
+      less      = stats::pt(stat, df = df)
+    )
+  }
 }
 
 .fmt_ci_pct <- function(level) {
@@ -66,6 +72,22 @@
   gsub("[\r\n]+", " ", trimws(msg))
 }
 
+.coerce_nonneg_num <- function(x, label, option = NULL, integer_only = FALSE, require_any = FALSE) {
+  v <- jaspNg::jasp_coerce_numeric(x, label = label, allow_na = TRUE, allow_inf = FALSE, option = option)
+  ok <- !is.na(v)
+  if (isTRUE(require_any) && !any(ok)) {
+    jaspNg::jasp_validation_error(sprintf("%s contains no observed values.", label), option = option)
+  }
+  v_ok <- v[ok]
+  if (any(v_ok < 0.0)) {
+    jaspNg::jasp_validation_error(sprintf("%s must not contain negative values.", label), option = option)
+  }
+  if (isTRUE(integer_only) && any(v_ok != round(v_ok))) {
+    jaspNg::jasp_validation_error(sprintf("%s must contain only integer values.", label), option = option)
+  }
+  v
+}
+
 # ---- Scale-invariant t-test, Z-test & descriptives helpers (Means) ----------
 
 .z_test_one_sample <- function(x, mu = 0, sigma = 1, alt_r = "two.sided",
@@ -75,23 +97,14 @@
   if (!is.finite(sigma) || sigma <= 0) {
     jaspNg::jasp_validation_error("Z-test standard deviation must be positive.")
   }
-  xbar <- jaspStatsNg::js_safe_mean(x)
-  est <- xbar - mu
+  est <- jaspStatsNg::js_safe_mean(x) - mu
   d <- est / sigma
   z <- sqrt(n) * d
-  se_mean <- sigma / sqrt(n)
-
-  p_val <- switch(alt_r,
-    two.sided = 2 * stats::pnorm(-abs(z)),
-    less      = stats::pnorm(z),
-    greater   = stats::pnorm(z, lower.tail = FALSE)
-  )
-
   list(
     stat     = as.numeric(z),
-    p        = as.numeric(p_val),
+    p        = as.numeric(.tail_p(z, alt_r)),
     estimate = as.numeric(est),
-    conf_int = jaspStatsNg::js_z_ci(est, se_mean, ci_level = ci_mean, alternative = alt_r),
+    conf_int = jaspStatsNg::js_z_ci(est, sigma / sqrt(n), ci_level = ci_mean, alternative = alt_r),
     d        = as.numeric(d),
     se_es    = sqrt(1 / n + (d * d) / (2 * n)),
     es_ci    = jaspStatsNg::js_z_ci(d, 1 / sqrt(n), ci_level = ci_es, alternative = alt_r)
@@ -112,7 +125,8 @@
     return(list(
       stat = NaN, df = if (isTRUE(var_equal)) n1 + n2 - 2 else NA_real_,
       p = NaN, diff = diff_m, se = 0.0, conf_int = c(NA_real_, NA_real_),
-      sp = 0.0, s_welch = 0.0, s1 = s1, s2 = s2, zero_var = TRUE
+      sp = 0.0, s_welch = 0.0, s_max = s_max, sp_scaled = 0.0, s_welch_scaled = 0.0,
+      s1 = s1, s2 = s2, zero_var = TRUE
     ))
   }
 
@@ -138,21 +152,17 @@
     return(list(
       stat = NaN, df = as.numeric(df), p = NaN, diff = diff_m, se = as.numeric(se),
       conf_int = c(NA_real_, NA_real_),
-      sp = s_max * sp_scaled, s_welch = s_max * s_welch_scaled, s1 = s1, s2 = s2, zero_var = TRUE
+      sp = s_max * sp_scaled, s_welch = s_max * s_welch_scaled,
+      s_max = s_max, sp_scaled = sp_scaled, s_welch_scaled = s_welch_scaled,
+      s1 = s1, s2 = s2, zero_var = TRUE
     ))
   }
 
   t_stat <- (diff_m / s_max) / se_scaled
-  p_val <- switch(alt_r,
-    two.sided = 2 * stats::pt(-abs(t_stat), df = df),
-    less      = stats::pt(t_stat, df = df),
-    greater   = stats::pt(t_stat, df = df, lower.tail = FALSE)
-  )
-  ci <- jaspStatsNg::js_t_ci(diff_m, se, df, ci_level = conf_level, alternative = alt_r)
-
   list(
-    stat = as.numeric(t_stat), df = as.numeric(df), p = as.numeric(p_val),
-    diff = as.numeric(diff_m), se = as.numeric(se), conf_int = as.numeric(ci),
+    stat = as.numeric(t_stat), df = as.numeric(df), p = as.numeric(.tail_p(t_stat, alt_r, df = df)),
+    diff = as.numeric(diff_m), se = as.numeric(se),
+    conf_int = as.numeric(jaspStatsNg::js_t_ci(diff_m, se, df, ci_level = conf_level, alternative = alt_r)),
     sp = s_max * sp_scaled, s_welch = s_max * s_welch_scaled,
     s_max = s_max, sp_scaled = sp_scaled, s_welch_scaled = s_welch_scaled,
     s1 = s1, s2 = s2, zero_var = FALSE
@@ -178,25 +188,17 @@
   }
 
   t_stat <- diff_m / se
-  p_val <- switch(alt_r,
-    two.sided = 2 * stats::pt(-abs(t_stat), df = df),
-    less      = stats::pt(t_stat, df = df),
-    greater   = stats::pt(t_stat, df = df, lower.tail = FALSE)
-  )
-  ci <- jaspStatsNg::js_t_ci(diff_m, se, df, ci_level = conf_level, alternative = alt_r)
-
   list(
-    stat = as.numeric(t_stat), df = as.numeric(df), p = as.numeric(p_val),
+    stat = as.numeric(t_stat), df = as.numeric(df), p = as.numeric(.tail_p(t_stat, alt_r, df = df)),
     diff = as.numeric(diff_m), se = as.numeric(se), sd = as.numeric(s),
-    conf_int = as.numeric(ci), zero_var = FALSE
+    conf_int = as.numeric(jaspStatsNg::js_t_ci(diff_m, se, df, ci_level = conf_level, alternative = alt_r)),
+    zero_var = FALSE
   )
 }
 
 .vec_descriptives <- function(x, ci_level = 0.95, bar_ci_level = 0.95) {
   ms <- jaspStatsNg::js_safe_mean_and_std(x)
-  n <- ms$n
-  m <- ms$mean
-  s <- ms$sd
+  n <- ms$n; m <- ms$mean; s <- ms$sd
   se <- if (n > 1L) s / sqrt(n) else NA_real_
   ci <- if (n > 1L) jaspStatsNg::js_t_ci(m, se, df = n - 1L, ci_level = ci_level) else c(NA_real_, NA_real_)
   bar_ci <- if (n > 1L) jaspStatsNg::js_t_ci(m, se, df = n - 1L, ci_level = bar_ci_level) else c(NA_real_, NA_real_)
@@ -245,47 +247,40 @@
     if (df_p <= 0L) return(na_out)
     xv <- if (identical(method, "spearman")) rank(x, ties.method = "average") else x
     yv <- if (identical(method, "spearman")) rank(y, ties.method = "average") else y
-    Zv <- if (identical(method, "spearman")) {
-      apply(Zm, 2L, rank, ties.method = "average")
-    } else {
-      Zm
-    }
+    Zv <- if (identical(method, "spearman")) apply(Zm, 2L, rank, ties.method = "average") else Zm
     X_z <- cbind(1.0, Zv)
-    rx <- stats::lm.fit(X_z, xv)$residuals
-    ry <- stats::lm.fit(X_z, yv)$residuals
-    r <- jaspStatsNg::js_safe_cor(rx, ry, method = "pearson")
+    r <- jaspStatsNg::js_safe_cor(stats::lm.fit(X_z, xv)$residuals, stats::lm.fit(X_z, yv)$residuals, method = "pearson")
     if (!is.finite(r)) return(na_out)
     if (abs(r) >= 1.0) {
-      t_stat <- sign(r) * Inf
-      p_two <- 0.0
-      p_gt <- if (r > 0) 0.0 else 1.0
-      p_lt <- if (r < 0) 0.0 else 1.0
-    } else {
-      t_stat <- r * sqrt(df_p / (1.0 - r * r))
-      p_two <- 2.0 * stats::pt(-abs(t_stat), df = df_p)
-      p_gt <- stats::pt(t_stat, df = df_p, lower.tail = FALSE)
-      p_lt <- stats::pt(t_stat, df = df_p, lower.tail = TRUE)
+      return(list(
+        estimate = r, statistic = sign(r) * Inf,
+        p_two = 0.0, p_gt = if (r > 0) 0.0 else 1.0, p_lt = if (r < 0) 0.0 else 1.0
+      ))
     }
-    return(list(estimate = r, statistic = t_stat, p_two = p_two, p_gt = p_gt, p_lt = p_lt))
+    t_stat <- r * sqrt(df_p / (1.0 - r * r))
+    return(list(
+      estimate  = r,
+      statistic = t_stat,
+      p_two     = .tail_p(t_stat, "two.sided", df = df_p),
+      p_gt      = .tail_p(t_stat, "greater", df = df_p),
+      p_lt      = .tail_p(t_stat, "less", df = df_p)
+    ))
   }
 
   # Kendall partial correlation via precision matrix of Kendall tau-b matrix
-  M <- cbind(x, y, Zm)
-  R <- suppressWarnings(stats::cor(M, method = "kendall"))
+  R <- suppressWarnings(stats::cor(cbind(x, y, Zm), method = "kendall"))
   if (any(!is.finite(R))) return(na_out)
   P <- .sym_pinv(R)
-  if (is.null(P) || !is.finite(P[1L, 1L]) || !is.finite(P[2L, 2L]) ||
-      P[1L, 1L] <= 0 || P[2L, 2L] <= 0) {
+  if (is.null(P) || !is.finite(P[1L, 1L]) || !is.finite(P[2L, 2L]) || P[1L, 1L] <= 0 || P[2L, 2L] <= 0) {
     return(na_out)
   }
   r <- max(-1.0, min(1.0, -P[1L, 2L] / sqrt(P[1L, 1L] * P[2L, 2L])))
-  se_k <- sqrt(2.0 * (2.0 * n + 5.0) / (9.0 * n * (n - 1.0)))
-  z_stat <- r / se_k
+  z_stat <- r / sqrt(2.0 * (2.0 * n + 5.0) / (9.0 * n * (n - 1.0)))
   list(
     estimate  = as.numeric(r),
     statistic = as.numeric(z_stat),
-    p_two     = as.numeric(2.0 * stats::pnorm(-abs(z_stat))),
-    p_gt      = as.numeric(stats::pnorm(z_stat, lower.tail = FALSE)),
-    p_lt      = as.numeric(stats::pnorm(z_stat, lower.tail = TRUE))
+    p_two     = as.numeric(.tail_p(z_stat, "two.sided")),
+    p_gt      = as.numeric(.tail_p(z_stat, "greater")),
+    p_lt      = as.numeric(.tail_p(z_stat, "less"))
   )
 }

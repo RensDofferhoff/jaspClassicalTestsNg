@@ -1,6 +1,7 @@
-# Theme-free Vega-Lite v6 plot builders for `jaspClassicalTestsNg`.
-# Uses `vl_text()` for text annotations, keeps data.frames lazy for Arrow sidecars,
-# sets `clip = TRUE` on curves/ribbons/points/bars, and preserves explicit factor order.
+# Theme-free Vega-Lite v6 thin plot wrappers for `jaspClassicalTestsNg`.
+# Delegates directly to `jaspGraphsNg` wherever canonical charts cover every required option;
+# keeps thin local wrappers only where `jaspGraphsNg` lacks `[0, 1]` proportion domain,
+# horizontal error-bar bars, or prediction-interval bands on `jg_scatter`.
 
 .plot_binom_descriptives <- function(levels, props, ci_lo, ci_hi, test_value,
                                      var_label, ci_level = 0.95,
@@ -10,17 +11,13 @@
   x_title <- as.character(var_label)[1L]
   lvls <- as.character(levels)
   df <- data.frame(
-    level = lvls,
-    prop  = as.numeric(props),
-    lo    = as.numeric(ci_lo),
-    hi    = as.numeric(ci_hi),
+    level = lvls, prop = as.numeric(props), lo = as.numeric(ci_lo), hi = as.numeric(ci_hi),
     stringsAsFactors = FALSE
   )
-  ref_df <- data.frame(y = as.numeric(test_value)[1L])
   y_scale <- jaspGraphsNg::vl_scale(domain = c(0.0, 1.0))
   x_enc <- jaspGraphsNg::vl_n("level", title = x_title, sort = lvls)
 
-  ref_rule <- jaspGraphsNg::vl_chart(ref_df) |>
+  ref_rule <- jaspGraphsNg::vl_chart(data.frame(y = as.numeric(test_value)[1L])) |>
     jaspGraphsNg::vl_mark_rule(strokeDash = c(5, 4), opacity = 0.65, strokeWidth = 1.2) |>
     jaspGraphsNg::vl_encode(y = jaspGraphsNg::vl_q("y", title = y_title, scale = y_scale))
 
@@ -58,22 +55,12 @@
   vals <- as.numeric(values)
   x_title <- as.character(x_label)[1L]
   y_title <- as.character(y_label)[1L]
-
   has_err <- !is.null(ci_lower) && !is.null(ci_upper) &&
     length(ci_lower) == length(vals) && length(ci_upper) == length(vals)
 
-  df <- data.frame(
-    category = cats,
-    val      = vals,
-    stringsAsFactors = FALSE
-  )
+  df <- data.frame(category = cats, val = vals, stringsAsFactors = FALSE)
   y_enc <- jaspGraphsNg::vl_n("category", title = x_title, sort = cats)
-  x_scale <- if (isTRUE(is_proportion)) {
-    jaspGraphsNg::vl_scale(domain = c(0.0, 1.0))
-  } else {
-    jaspGraphsNg::vl_scale(zero = TRUE)
-  }
-
+  x_scale <- if (isTRUE(is_proportion)) jaspGraphsNg::vl_scale(domain = c(0.0, 1.0)) else jaspGraphsNg::vl_scale(zero = TRUE)
   tt <- list(
     jaspGraphsNg::vl_tooltip("category:N", title = x_title),
     jaspGraphsNg::vl_tooltip("val:Q", format = if (isTRUE(is_proportion)) ".3f" else ".0f", title = y_title)
@@ -94,11 +81,10 @@
   bars <- jaspGraphsNg::vl_chart(df) |>
     jaspGraphsNg::vl_mark_bar(opacity = 0.85, clip = TRUE) |>
     jaspGraphsNg::vl_encode(
-      y       = y_enc,
-      x       = jaspGraphsNg::vl_q("val", title = y_title, scale = x_scale),
+      y = y_enc,
+      x = jaspGraphsNg::vl_q("val", title = y_title, scale = x_scale),
       tooltip = tt
     )
-
   if (!has_err) {
     return(bars |> jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height)))
   }
@@ -113,27 +99,6 @@
 
   jaspGraphsNg::vl_layer(bars, err) |>
     jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
-}
-
-.plot_cor_heatmap <- function(cor_mat, labels, method_label = "Pearson's r",
-                              width = 440L, height = 360L) {
-  n <- length(labels)
-  if (n < 2L) return(NULL)
-  mat <- as.matrix(cor_mat)
-  mat[!is.finite(mat)] <- 0.0
-  jaspGraphsNg::jg_heatmap(
-    row_labels   = labels,
-    col_labels   = labels,
-    values       = mat,
-    value_label  = method_label,
-    annotate     = TRUE,
-    value_format = ".2f",
-    color_scheme = "redblue",
-    domain       = c(-1.0, 1.0),
-    domain_mid   = 0.0,
-    width        = as.integer(width),
-    height       = as.integer(height)
-  )
 }
 
 .plot_scatter_with_pi <- function(x, y, row_ids = NULL, x_label = "X", y_label = "Y",
@@ -184,37 +149,25 @@
 
   x_pad <- max((max(xc) - min(xc)) * 0.05, 1e-6)
   y_pad <- max((max(yc) - min(yc)) * 0.05, 1e-6)
-  sc_x <- if (isTRUE(marginal)) {
-    jaspGraphsNg::vl_scale(domain = c(min(xc) - x_pad, max(xc) + x_pad), zero = FALSE)
-  } else {
-    jaspGraphsNg::vl_scale(zero = FALSE)
-  }
-  sc_y <- if (isTRUE(marginal)) {
-    jaspGraphsNg::vl_scale(domain = c(min(yc) - y_pad, max(yc) + y_pad), zero = FALSE)
-  } else {
-    jaspGraphsNg::vl_scale(zero = FALSE)
-  }
+  sc_x <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(xc) - x_pad, max(xc) + x_pad), zero = FALSE) else jaspGraphsNg::vl_scale(zero = FALSE)
+  sc_y <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(yc) - y_pad, max(yc) + y_pad), zero = FALSE) else jaspGraphsNg::vl_scale(zero = FALSE)
 
-  pi_lo <- jaspGraphsNg::vl_chart(data.frame(x = gx, y = as.numeric(pr[, "lwr"]))) |>
-    jaspGraphsNg::vl_mark_line(strokeDash = c(4, 4), strokeWidth = 1.4, opacity = 0.7, clip = TRUE) |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("x", title = x_label, scale = sc_x),
-      y = jaspGraphsNg::vl_q("y", title = y_label, scale = sc_y)
-    )
-  pi_hi <- jaspGraphsNg::vl_chart(data.frame(x = gx, y = as.numeric(pr[, "upr"]))) |>
-    jaspGraphsNg::vl_mark_line(strokeDash = c(4, 4), strokeWidth = 1.4, opacity = 0.7, clip = TRUE) |>
-    jaspGraphsNg::vl_encode(
-      x = jaspGraphsNg::vl_q("x", title = x_label, scale = sc_x),
-      y = jaspGraphsNg::vl_q("y", title = y_label, scale = sc_y)
-    )
+  pi_layers <- lapply(c("lwr", "upr"), function(col_nm) {
+    jaspGraphsNg::vl_chart(data.frame(x = gx, y = as.numeric(pr[, col_nm]))) |>
+      jaspGraphsNg::vl_mark_line(strokeDash = c(4, 4), strokeWidth = 1.4, opacity = 0.7, clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", title = x_label, scale = sc_x),
+        y = jaspGraphsNg::vl_q("y", title = y_label, scale = sc_y)
+      )
+  })
 
   if (isTRUE(marginal) && !is.null(base$vconcat) && length(base$vconcat) >= 2L &&
       !is.null(base$vconcat[[2L]]$hconcat) && length(base$vconcat[[2L]]$hconcat) >= 1L) {
     main_panel <- base$vconcat[[2L]]$hconcat[[1L]]
     if (!is.null(main_panel$layer)) {
-      main_panel$layer <- c(main_panel$layer, list(pi_lo, pi_hi))
+      main_panel$layer <- c(main_panel$layer, pi_layers)
     } else {
-      main_panel <- jaspGraphsNg::vl_layer(list(main_panel, pi_lo, pi_hi)) |>
+      main_panel <- jaspGraphsNg::vl_layer(c(list(main_panel), pi_layers)) |>
         jaspGraphsNg::vl_properties(width = main_panel$width, height = main_panel$height)
     }
     base$vconcat[[2L]]$hconcat[[1L]] <- main_panel
@@ -222,6 +175,6 @@
   }
 
   base_layers <- if (!is.null(base$layer)) base$layer else list(base)
-  jaspGraphsNg::vl_layer(c(base_layers, list(pi_lo, pi_hi))) |>
+  jaspGraphsNg::vl_layer(c(base_layers, pi_layers)) |>
     jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
