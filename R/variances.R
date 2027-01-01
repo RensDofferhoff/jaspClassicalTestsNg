@@ -183,26 +183,81 @@
   if (!is.finite(se2) || se2 <= 0.0) NA_real_ else sqrt(se2)
 }
 
+.bonett_solve_alpha <- function(nn1, nn2, vv1, vv2, se) {
+  if (nn1 == nn2) {
+    return(as.numeric(stats::pnorm(log(vv1 / vv2) / se, lower.tail = FALSE)))
+  }
+
+  l_func <- function(z) {
+    cz <- nn1 * (nn2 - z) / ((nn1 - z) * nn2)
+    if (!is.finite(cz) || cz <= 0.0) return(NaN)
+    log(cz * vv1 / vv2) - z * se
+  }
+
+  if (nn1 < nn2) {
+    # Strictly convex on (-Inf, nn1); unique minimum at z_min = nn1 - u_min < nn1.
+    d <- as.numeric(nn2 - nn1)
+    u_min <- (2.0 * d / se) / (d + sqrt(d * d + 4.0 * d / se))
+    hi <- as.numeric(nn1) - u_min
+    f_hi <- l_func(hi)
+    if (!is.finite(f_hi)) return(NA_real_)
+    if (f_hi > 0.0) {
+      # l_func(z) > 0 everywhere on (-Inf, nn1): extreme variance ratio -> asymptotic Wald tail
+      return(as.numeric(stats::pnorm(log(vv1 / vv2) / se, lower.tail = FALSE)))
+    }
+    if (f_hi == 0.0) return(as.numeric(stats::pnorm(hi, lower.tail = FALSE)))
+  } else {
+    # nn1 > nn2: l_func(z) strictly decreases to -Inf as z -> nn2^-
+    eps <- min(1e-6, 0.5 * as.numeric(nn2))
+    min_eps <- max(1e-15, as.numeric(nn2) * 1e-12)
+    hi <- as.numeric(nn2) - eps
+    f_hi <- l_func(hi)
+    while (is.finite(f_hi) && f_hi > 0.0 && eps > min_eps) {
+      eps <- eps * 0.1
+      hi <- as.numeric(nn2) - eps
+      f_hi <- l_func(hi)
+    }
+    if (!is.finite(f_hi) || f_hi > 0.0) {
+      return(as.numeric(stats::pnorm(log(vv1 / vv2) / se, lower.tail = FALSE)))
+    }
+    if (f_hi == 0.0) return(as.numeric(stats::pnorm(hi, lower.tail = FALSE)))
+  }
+
+  lo <- min(-20.0, hi - 1.0)
+  found_lo <- FALSE
+  for (iter in seq_len(30L)) {
+    f_lo <- l_func(lo)
+    if (is.finite(f_lo) && f_lo >= 0.0) {
+      found_lo <- TRUE
+      break
+    }
+    lo <- lo * 2.0
+  }
+  if (!found_lo) return(NA_real_)
+  if (f_lo == 0.0) return(as.numeric(stats::pnorm(lo, lower.tail = FALSE)))
+
+  z_root <- tryCatch(
+    stats::uniroot(l_func, lower = lo, upper = hi, f.lower = f_lo, f.upper = f_hi, tol = 1e-12)$root,
+    error = function(e) NA_real_
+  )
+  if (!is.finite(z_root)) return(NA_real_)
+  as.numeric(stats::pnorm(z_root, lower.tail = FALSE))
+}
+
 .bonett_test_two_groups <- function(ns, sds, kurt_comps, var_label) {
   n1 <- ns[1L]; n2 <- ns[2L]
-  s1 <- sds[1L]; s2 <- sds[2L]
+  v1 <- sds[1L]^2; v2 <- sds[2L]^2
   se <- .bonett_two_group_se(n1, n2, kurt_comps[[1L]], kurt_comps[[2L]])
   if (!is.finite(se)) {
     return(list(error = sprintf("Bonett's test could not be computed for variable %s.", var_label)))
   }
-  statistic <- (log(s1^2 / s2^2) / se)^2
+  statistic <- (log(v1 / v2) / se)^2
 
-  l_func <- function(z, nn1, nn2, ss1, ss2) {
-    cz <- nn1 * (nn2 - z) / ((nn1 - z) * nn2)
-    if (!is.finite(cz) || cz <= 0.0) return(NaN)
-    log(cz * ss1^2 / ss2^2) - z * se
+  alpha_l <- .bonett_solve_alpha(n1, n2, v1, v2, se)
+  alpha_u <- .bonett_solve_alpha(n2, n1, v2, v1, se)
+  if (!is.finite(alpha_l) || !is.finite(alpha_u)) {
+    return(list(error = sprintf("Bonett's test could not be computed for variable %s.", var_label)))
   }
-  z_l <- tryCatch(stats::uniroot(function(z) l_func(z, n1, n2, s1, s2), interval = c(-20, 20), tol = 1e-10)$root,
-                  error = function(e) NA_real_)
-  z_u <- tryCatch(stats::uniroot(function(z) l_func(z, n2, n1, s2, s1), interval = c(-20, 20), tol = 1e-10)$root,
-                  error = function(e) NA_real_)
-  alpha_l <- if (is.finite(z_l)) stats::pnorm(z_l, lower.tail = FALSE) else 0.0
-  alpha_u <- if (is.finite(z_u)) stats::pnorm(z_u, lower.tail = FALSE) else 0.0
   p_val <- min(2.0 * min(alpha_l, alpha_u), 1.0)
   if (!is.finite(statistic) || !is.finite(p_val)) {
     return(list(error = sprintf("Bonett's test could not be computed for variable %s.", var_label)))

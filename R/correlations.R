@@ -704,14 +704,35 @@ MultipleCorrelationsOptions <- jaspNg::jasp_options(
   row
 }
 
-.mc_normality_rows <- function(mat, run_shapiro, run_royston, run_mardia, run_energy, pair_lbl = NULL) {
+.mc_finite_rows <- function(...) {
+  mats <- lapply(list(...), function(d) if (is.null(d)) NULL else as.matrix(d))
+  mats <- mats[!vapply(mats, is.null, logical(1L))]
+  m <- do.call(cbind, mats)
+  rowSums(!is.finite(m)) == 0L
+}
+
+.mc_shapiro_mat <- function(mat) {
+  m <- as.matrix(mat)
+  if (nrow(m) == 0L || ncol(m) == 0L) {
+    return(list(statistic = NA_real_, p.value = NA_real_))
+  }
+  if (ncol(m) == 1L) {
+    return(jaspStatsNg::js_shapiro_safe(as.numeric(m[, 1L])))
+  }
+  jaspStatsNg::js_multivariate_shapiro(m)
+}
+
+.mc_normality_rows <- function(mat, run_shapiro, run_royston, run_mardia, run_energy,
+                               pair_lbl = NULL, vars_lbl = NULL) {
   mk <- function(test, stat, p) {
     r <- list(test = test, statistic = stat, p = p)
-    if (!is.null(pair_lbl)) c(list(pair = pair_lbl), r) else r
+    if (!is.null(vars_lbl)) r <- c(list(vars = vars_lbl), r)
+    if (!is.null(pair_lbl)) r <- c(list(pair = pair_lbl), r)
+    r
   }
   rows <- list()
   if (isTRUE(run_shapiro)) {
-    st <- jaspStatsNg::js_multivariate_shapiro(mat)
+    st <- .mc_shapiro_mat(mat)
     rows[[length(rows) + 1L]] <- mk("Shapiro-Wilk", st$statistic, st$p.value)
   }
   if (isTRUE(run_royston)) {
@@ -785,9 +806,13 @@ multipleCorrelations <- jaspNg::jasp_analysis(
 
   df_work <- df_mat; Z_work <- Z_mat
   if (identical(opts$na_action, "listwise")) {
-    all_ok <- if (is.null(Z_work)) stats::complete.cases(df_work) else stats::complete.cases(df_work, Z_work)
+    all_ok <- .mc_finite_rows(df_work, Z_work)
     df_work <- df_work[all_ok, , drop = FALSE]
     if (!is.null(Z_work)) Z_work <- Z_work[all_ok, , drop = FALSE]
+  } else if (has_partial) {
+    z_ok <- .mc_finite_rows(Z_work)
+    df_work <- df_work[z_ok, , drop = FALSE]
+    Z_work <- Z_work[z_ok, , drop = FALSE]
   }
 
   # Loop OUTSIDE per-(pair, method) step for clean CAS granularity
@@ -907,8 +932,9 @@ multipleCorrelations <- jaspNg::jasp_analysis(
 
   # Optional Means & SDs
   if (isTRUE(opts$means_and_sd)) {
+    all_work <- if (is.null(Z_work)) df_work else cbind(df_work, Z_work)
     d_rows <- lapply(seq_along(all_cols), function(k) {
-      dv <- .vec_descriptives(jaspNg::jasp_to_numeric(df_all[[all_cols[k]]]))
+      dv <- .vec_descriptives(as.numeric(all_work[[k]]))
       list(var = .disp(data, all_cols[k]), N = dv$n, mean = dv$mean, SD = dv$sd, SE = dv$se)
     })
     report$table("descriptivesTable", "Descriptives", columns = list(
@@ -925,8 +951,8 @@ multipleCorrelations <- jaspNg::jasp_analysis(
     cp_rows <- list()
     for (i in seq_len(p)) {
       for (j in i:p) {
-        ok <- stats::complete.cases(df_mat[[i]], df_mat[[j]])
-        xv <- df_mat[[i]][ok]; yv <- df_mat[[j]][ok]
+        ok <- is.finite(df_work[[i]]) & is.finite(df_work[[j]])
+        xv <- df_work[[i]][ok]; yv <- df_work[[j]][ok]
         n_ij <- length(xv)
         cv_val <- jaspStatsNg::js_safe_cov_pair(xv, yv)
         cp_val <- if (n_ij > 1L) cv_val * (n_ij - 1.0) else if (n_ij == 1L) 0.0 else NA_real_
@@ -950,17 +976,56 @@ multipleCorrelations <- jaspNg::jasp_analysis(
       isTRUE(opts$assumption_check_multivariate_royston) ||
       isTRUE(opts$assumption_check_multivariate_mardia) ||
       isTRUE(opts$assumption_check_multivariate_energy)) {
-    mv_mat <- as.matrix(df_mat[stats::complete.cases(df_mat), , drop = FALSE])
-    mv_rows <- .mc_normality_rows(
+    mv_mat <- as.matrix(df_work[.mc_finite_rows(df_work), , drop = FALSE])
+    mv_cols <- list()
+    mv_rows <- list()
+    has_vars_col <- has_partial && isTRUE(opts$assumption_check_multivariate_shapiro)
+    if (has_vars_col) {
+      mv_cols[[length(mv_cols) + 1L]] <- jaspNg::jasp_col("vars", "Variables", "string")
+      ok_all <- .mc_finite_rows(df_work, Z_work)
+      y_all_ok <- as.matrix(df_work[ok_all, , drop = FALSE])
+      z_all_ok <- as.matrix(Z_work[ok_all, , drop = FALSE])
+      all_ok_mat <- cbind(y_all_ok, z_all_ok)
+      resids_mat <- if (nrow(z_all_ok) > ncol(z_all_ok) + 1L) {
+        X_z <- cbind(1.0, z_all_ok)
+        as.matrix(stats::lm.fit(X_z, y_all_ok)$residuals)
+      } else {
+        matrix(numeric(0), nrow = 0L, ncol = ncol(y_all_ok))
+      }
+      grp_mats <- list(
+        All          = all_ok_mat,
+        Conditioned  = y_all_ok,
+        Conditioning = z_all_ok,
+        Residuals    = resids_mat
+      )
+      for (grp_nm in names(grp_mats)) {
+        st <- .mc_shapiro_mat(grp_mats[[grp_nm]])
+        mv_rows[[length(mv_rows) + 1L]] <- list(
+          vars = grp_nm, test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value
+        )
+      }
+    } else if (isTRUE(opts$assumption_check_multivariate_shapiro)) {
+      st <- .mc_shapiro_mat(mv_mat)
+      mv_rows[[length(mv_rows) + 1L]] <- list(
+        test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value
+      )
+    }
+    extra_rows <- .mc_normality_rows(
       mv_mat,
-      opts$assumption_check_multivariate_shapiro, opts$assumption_check_multivariate_royston,
-      opts$assumption_check_multivariate_mardia, opts$assumption_check_multivariate_energy
+      run_shapiro = FALSE,
+      run_royston = opts$assumption_check_multivariate_royston,
+      run_mardia  = opts$assumption_check_multivariate_mardia,
+      run_energy  = opts$assumption_check_multivariate_energy,
+      vars_lbl    = if (has_vars_col) "Conditioned" else NULL
     )
-    report$table("multivariateAssumptionsTable", "Multivariate Normality Tests", columns = list(
+    mv_rows <- c(mv_rows, extra_rows)
+    mv_cols <- c(mv_cols, list(
       jaspNg::jasp_col("test", "Test", "string"),
       jaspNg::jasp_col("statistic", "Statistic", "number"),
       jaspNg::jasp_col("p", "p", "pvalue")
-    ), rows = mv_rows)
+    ))
+    report$table("multivariateAssumptionsTable", "Multivariate Normality Tests",
+                 columns = mv_cols, rows = mv_rows)
   }
 
   # Pairwise normality assumptions
@@ -971,8 +1036,8 @@ multipleCorrelations <- jaspNg::jasp_analysis(
     pw_rows <- list()
     for (i in seq_len(p - 1L)) {
       for (j in (i + 1L):p) {
-        pm <- cbind(df_mat[[i]], df_mat[[j]])
-        pm <- pm[stats::complete.cases(pm), , drop = FALSE]
+        pm <- cbind(df_work[[i]], df_work[[j]])
+        pm <- pm[rowSums(!is.finite(pm)) == 0L, , drop = FALSE]
         pw_rows <- c(pw_rows, .mc_normality_rows(
           pm,
           opts$assumption_check_pairwise_shapiro, opts$assumption_check_pairwise_royston,
@@ -1042,12 +1107,12 @@ multipleCorrelations <- jaspNg::jasp_analysis(
           }
         }
       }
-      grid_df <- df_mat; grid_lbls <- disp_vars
+      grid_df <- df_work; grid_lbls <- disp_vars
       if (has_partial) {
-        ok_all <- stats::complete.cases(df_mat, Z_mat)
+        ok_all <- .mc_finite_rows(df_work, Z_work)
         if (sum(ok_all) >= 3L) {
-          X_z <- cbind(1.0, as.matrix(Z_mat[ok_all, , drop = FALSE]))
-          grid_df <- as.data.frame(lapply(df_mat[ok_all, , drop = FALSE], function(col) {
+          X_z <- cbind(1.0, as.matrix(Z_work[ok_all, , drop = FALSE]))
+          grid_df <- as.data.frame(lapply(df_work[ok_all, , drop = FALSE], function(col) {
             as.numeric(stats::lm.fit(X_z, as.numeric(col))$residuals)
           }))
           grid_lbls <- paste0(disp_vars, " (Residuals)")
