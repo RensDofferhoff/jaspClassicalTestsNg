@@ -894,6 +894,7 @@ multipleVariances <- jaspNg::jasp_analysis(
           show_box = TRUE, show_violin = FALSE, show_jitter = FALSE, show_outliers = TRUE,
           selectable = TRUE, width = 480L, height = 340L
         )
+        spec <- .pad_boxplot_y_domain(spec, ent$y)
         report$plot(pid, sprintf("Box Plot \u2014 %s", ent$label), spec, width = 480L, height = 340L)
       }
     }

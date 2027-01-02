@@ -178,3 +178,21 @@
   jaspGraphsNg::vl_layer(c(base_layers, pi_layers)) |>
     jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
+
+.pad_boxplot_y_domain <- function(spec, values, pad_frac = 0.06) {
+  vals <- as.numeric(values)
+  vals <- vals[is.finite(vals)]
+  if (length(vals) == 0L || is.null(spec$layer) || length(spec$layer) == 0L) return(spec)
+  y_min <- min(vals)
+  y_max <- max(vals)
+  y_span <- y_max - y_min
+  y_pad <- if (y_span > 0.0) max(y_span * pad_frac, 1e-6) else max(abs(y_max) * 0.05, 1.0)
+  padded_scale <- jaspGraphsNg::vl_scale(domain = c(y_min - y_pad, y_max + y_pad), zero = FALSE, nice = TRUE)
+  for (i in seq_along(spec$layer)) {
+    enc <- spec$layer[[i]]$encoding
+    if (!is.null(enc) && !is.null(enc$y) && !is.null(enc$y$scale)) {
+      spec$layer[[i]]$encoding$y$scale <- padded_scale
+    }
+  }
+  spec
+}

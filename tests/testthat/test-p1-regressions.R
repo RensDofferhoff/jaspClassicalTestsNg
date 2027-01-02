@@ -397,3 +397,25 @@ testthat::test_that("P1-3: multipleVariances 2-group Bonett p-value handles min(
     testthat::expect_equal(r3_dual$table("varianceRatioTable")$rows[[1L]]$upper, 1.0, tolerance = 1e-9)
   }
 })
+
+testthat::test_that("Wave 6: multipleVariances boxPlot pads y-domain so top outlier is not clipped", {
+  df_box <- data.frame(
+    skew_y = c(16.5, 17.0, 17.5, 18.0, 18.5, 19.0, 26.5,
+               21.5, 22.5, 24.0, 26.0, 28.0, 32.0, 42.0),
+    arm = factor(c(rep("Tight", 7L), rep("Wide", 7L)), levels = c("Tight", "Wide"))
+  )
+  rb <- jaspNg::jasp_test_run(
+    multipleVariances, data = list(ds = df_box),
+    options = list(
+      inputType = "rawData", dependent = c("skew_y"), factor = "arm",
+      leveneTest = TRUE, boxPlot = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(rb$document)
+  spec <- rb$plot("summaryPlots/boxPlot_1_skew_y")$spec
+  y_sc <- spec$layer[[1L]]$encoding$y$scale
+  testthat::expect_true(!is.null(y_sc$domain) && length(y_sc$domain) == 2L)
+  testthat::expect_lt(y_sc$domain[1L], 16.5)
+  testthat::expect_gt(y_sc$domain[2L], 42.0)
+  testthat::expect_true(isTRUE(y_sc$nice))
+})
