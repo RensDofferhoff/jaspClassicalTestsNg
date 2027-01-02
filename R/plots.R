@@ -104,7 +104,8 @@
 .plot_scatter_with_pi <- function(x, y, row_ids = NULL, x_label = "X", y_label = "Y",
                                   regression = TRUE, show_ci = FALSE,
                                   ci_level = 0.95, show_pi = FALSE, pi_level = 0.95,
-                                  marginal = FALSE, width = 460L, height = 340L) {
+                                  marginal = FALSE, stat_text = NULL,
+                                  width = 460L, height = 340L) {
   xv <- as.numeric(x)
   yv <- as.numeric(y)
   ok <- is.finite(xv) & is.finite(yv)
@@ -115,6 +116,18 @@
     as.integer(row_ids[ok])
   } else {
     seq.int(0L, length.out = length(xc))
+  }
+
+  wrap_stat_header <- function(spec) {
+    if (is.null(stat_text) || !nzchar(as.character(stat_text)[1L])) return(spec)
+    hdr <- jaspGraphsNg::vl_chart(data.frame(txt = as.character(stat_text)[1L], stringsAsFactors = FALSE)) |>
+      jaspGraphsNg::vl_mark_text(align = "left", baseline = "middle", fontSize = 11) |>
+      jaspGraphsNg::vl_encode(
+        x    = jaspGraphsNg::vl_value(6),
+        text = jaspGraphsNg::vl_text("txt")
+      ) |>
+      jaspGraphsNg::vl_properties(width = as.integer(width), height = 22L)
+    jaspGraphsNg::vl_vconcat(hdr, spec, spacing = 4L)
   }
 
   base <- jaspGraphsNg::jg_scatter(
@@ -134,23 +147,25 @@
   )
 
   if (!isTRUE(show_pi) || !isTRUE(regression) || length(xc) < 3L || diff(range(xc)) <= 0) {
-    return(base)
+    return(wrap_stat_header(base))
   }
 
   fit <- tryCatch(jaspNg::jasp_strip_model_env(stats::lm(y ~ x, data = data.frame(x = xc, y = yc))),
                   error = function(e) NULL)
-  if (is.null(fit)) return(base)
+  if (is.null(fit)) return(wrap_stat_header(base))
   gx <- seq(min(xc), max(xc), length.out = 60L)
   pr <- tryCatch(
     suppressWarnings(stats::predict(fit, newdata = data.frame(x = gx), interval = "prediction", level = pi_level)),
     error = function(e) NULL
   )
-  if (is.null(pr) || any(!is.finite(pr))) return(base)
+  if (is.null(pr) || any(!is.finite(pr))) return(wrap_stat_header(base))
 
   x_pad <- max((max(xc) - min(xc)) * 0.05, 1e-6)
-  y_pad <- max((max(yc) - min(yc)) * 0.05, 1e-6)
-  sc_x <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(xc) - x_pad, max(xc) + x_pad), zero = FALSE) else jaspGraphsNg::vl_scale(zero = FALSE)
-  sc_y <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(yc) - y_pad, max(yc) + y_pad), zero = FALSE) else jaspGraphsNg::vl_scale(zero = FALSE)
+  y_all <- c(yc, as.numeric(pr[, "lwr"]), as.numeric(pr[, "upr"]))
+  y_all <- y_all[is.finite(y_all)]
+  y_pad <- max((max(y_all) - min(y_all)) * 0.04, 1e-6)
+  sc_x <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(xc) - x_pad, max(xc) + x_pad), zero = FALSE, nice = TRUE) else jaspGraphsNg::vl_scale(zero = FALSE)
+  sc_y <- if (isTRUE(marginal)) jaspGraphsNg::vl_scale(domain = c(min(y_all) - y_pad, max(y_all) + y_pad), zero = FALSE, nice = TRUE) else jaspGraphsNg::vl_scale(zero = FALSE)
 
   pi_layers <- lapply(c("lwr", "upr"), function(col_nm) {
     jaspGraphsNg::vl_chart(data.frame(x = gx, y = as.numeric(pr[, col_nm]))) |>
@@ -163,7 +178,24 @@
 
   if (isTRUE(marginal) && !is.null(base$vconcat) && length(base$vconcat) >= 2L &&
       !is.null(base$vconcat[[2L]]$hconcat) && length(base$vconcat[[2L]]$hconcat) >= 1L) {
-    main_panel <- base$vconcat[[2L]]$hconcat[[1L]]
+    # Keep main panel & marginals aligned on the expanded PI y-domain
+    patch_panel_scales <- function(panel) {
+      if (!is.null(panel$layer)) {
+        panel$layer <- lapply(panel$layer, patch_panel_scales)
+      }
+      if (!is.null(panel$encoding$x$scale)) panel$encoding$x$scale <- sc_x
+      if (!is.null(panel$encoding$y$scale)) panel$encoding$y$scale <- sc_y
+      panel
+    }
+    if (!is.null(base$vconcat[[1L]]$encoding$x$scale)) {
+      base$vconcat[[1L]]$encoding$x$scale <- sc_x
+    } else if (!is.null(base$vconcat[[1L]]$layer)) {
+      base$vconcat[[1L]]$layer <- lapply(base$vconcat[[1L]]$layer, function(l) {
+        if (!is.null(l$encoding$x$scale)) l$encoding$x$scale <- sc_x
+        l
+      })
+    }
+    main_panel <- patch_panel_scales(base$vconcat[[2L]]$hconcat[[1L]])
     if (!is.null(main_panel$layer)) {
       main_panel$layer <- c(main_panel$layer, pi_layers)
     } else {
@@ -171,12 +203,25 @@
         jaspGraphsNg::vl_properties(width = main_panel$width, height = main_panel$height)
     }
     base$vconcat[[2L]]$hconcat[[1L]] <- main_panel
-    return(base)
+    if (length(base$vconcat[[2L]]$hconcat) >= 2L) {
+      rp <- base$vconcat[[2L]]$hconcat[[2L]]
+      if (!is.null(rp$layer)) {
+        rp$layer <- lapply(rp$layer, function(l) {
+          if (!is.null(l$encoding$y$scale)) l$encoding$y$scale <- sc_y
+          l
+        })
+      } else if (!is.null(rp$encoding$y$scale)) {
+        rp$encoding$y$scale <- sc_y
+      }
+      base$vconcat[[2L]]$hconcat[[2L]] <- rp
+    }
+    return(wrap_stat_header(base))
   }
 
   base_layers <- if (!is.null(base$layer)) base$layer else list(base)
-  jaspGraphsNg::vl_layer(c(base_layers, pi_layers)) |>
+  out <- jaspGraphsNg::vl_layer(c(base_layers, pi_layers)) |>
     jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
+  wrap_stat_header(out)
 }
 
 .pad_boxplot_y_domain <- function(spec, values, pad_frac = 0.06) {

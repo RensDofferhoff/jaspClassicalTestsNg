@@ -1080,16 +1080,40 @@ multipleCorrelations <- jaspNg::jasp_analysis(
           } else {
             xlbl <- disp_vars[i]; ylbl <- disp_vars[j]
           }
+          stat_txt <- NULL
+          if (isTRUE(opts$scatter_plot_statistic)) {
+            key_ij <- paste0(i, ":", j)
+            rec_ij <- core[[key_ij]]
+            parts <- character(0)
+            for (m in methods) {
+              rv <- rec_ij$methods[[m]]$r
+              if (is.finite(rv)) {
+                s_str <- sprintf("%s = %.3f", r_sym[[m]], rv)
+                if (isTRUE(opts$ci) && !is.null(ci_res[[key_ij]][[m]])) {
+                  lo_v <- as.numeric(ci_res[[key_ij]][[m]][["lower"]])
+                  hi_v <- as.numeric(ci_res[[key_ij]][[m]][["upper"]])
+                  if (is.finite(lo_v) && is.finite(hi_v)) {
+                    s_str <- paste0(s_str, sprintf(" (%s%% CI [%.3f, %.3f])", ci_pct, lo_v, hi_v))
+                  }
+                }
+                parts <- c(parts, s_str)
+              }
+            }
+            if (length(parts) > 0L) stat_txt <- paste(parts, collapse = ", ")
+          }
           sp <- .plot_scatter_with_pi(
             x = xv, y = yv, row_ids = rids_all[ok], x_label = xlbl, y_label = ylbl,
             regression = TRUE, show_ci = isTRUE(opts$scatter_plot_ci), ci_level = opts$scatter_plot_ci_level,
             show_pi = isTRUE(opts$scatter_plot_prediction_interval),
             pi_level = opts$scatter_plot_prediction_interval_level,
-            marginal = isTRUE(opts$scatter_plot_density), width = 460L, height = 340L
+            marginal = isTRUE(opts$scatter_plot_density),
+            stat_text = stat_txt,
+            width = 460L, height = 340L
           )
           pid <- if (p == 2L) "scatterPlot" else sprintf("scatterPlot_%d_%d", i, j)
           if (!is.null(sp)) {
-            report$plot(pid, sprintf("%s vs %s", disp_vars[i], disp_vars[j]), sp, width = 460L, height = 340L)
+            report$plot(pid, sprintf("%s vs %s", disp_vars[i], disp_vars[j]), sp,
+                        width = 460L, height = if (!is.null(stat_txt)) 366L else 340L)
           }
         }
       }

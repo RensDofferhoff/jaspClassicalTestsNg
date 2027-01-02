@@ -419,3 +419,27 @@ testthat::test_that("Wave 6: multipleVariances boxPlot pads y-domain so top outl
   testthat::expect_gt(y_sc$domain[2L], 42.0)
   testthat::expect_true(isTRUE(y_sc$nice))
 })
+
+testthat::test_that("Wave 7: multipleCorrelations pairwise scatter includes r/rho stat annotation header", {
+  set.seed(708L)
+  df_c <- data.frame(m_a = stats::rnorm(36L), m_b = stats::rnorm(36L), m_c = stats::rnorm(36L))
+  df_c$m_b <- 0.7 * df_c$m_a + stats::rnorm(36L, 0, 0.7)
+  rc <- jaspNg::jasp_test_run(
+    multipleCorrelations, data = df_c,
+    options = list(
+      variables = c("m_a", "m_b", "m_c"),
+      pearson = TRUE, spearman = TRUE,
+      pairwiseDisplay = TRUE, ci = TRUE, ciLevel = 0.90,
+      scatterPlot = TRUE, scatterPlotStatistic = TRUE,
+      scatterPlotCi = TRUE, scatterPlotPredictionInterval = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(rc$document)
+  jaspNg::expect_no_leaked_tokens(rc$document, check_ids = TRUE)
+  sp <- rc$plot("scatterPlot_1_2")$spec
+  testthat::expect_true(!is.null(sp$vconcat) && length(sp$vconcat) == 2L)
+  hdr_txt <- sp$vconcat[[1L]]$data$values$txt[[1L]]
+  testthat::expect_true(grepl("r = ", hdr_txt, fixed = TRUE))
+  testthat::expect_true(grepl("rho = ", hdr_txt, fixed = TRUE))
+  testthat::expect_true(grepl("90% CI", hdr_txt, fixed = TRUE))
+})
